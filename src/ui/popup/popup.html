@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>KibitzBlock</title>
+    <link rel="stylesheet" href="popup.css" />
+    <script src="popup.js" defer></script>
+  </head>
+  <body>
+    <main class="kb-popup">
+      <header class="kb-header">
+        <div class="kb-brand">
+          <img class="kb-logo" src="../icons/icon-32.png" width="20" height="20" alt="" />
+          <h1 class="kb-title">KibitzBlock</h1>
+        </div>
+        <span id="kb-badge" class="kb-pill" aria-live="polite">Checking…</span>
+      </header>
+
+      <section class="kb-status-card" aria-label="Current page status">
+        <div id="kb-channel" class="kb-channel">Detecting YouTube page…</div>
+        <div id="kb-summary" class="kb-summary"></div>
+      </section>
+
+      <p id="kb-canvas-warning" class="kb-warning" role="status" hidden>
+        Canvas readback blocked by browser privacy shields — using manual Slate masks
+      </p>
+
+      <div class="kb-actions">
+        <button id="kb-new-mask" type="button" class="kb-btn kb-btn--primary" disabled>
+          New Mask (Click-to-Snap)
+        </button>
+        <button id="kb-clear-masks" type="button" class="kb-btn kb-btn--secondary" disabled>
+          Clear Channel Masks
+        </button>
+      </div>
+
+      <fieldset class="kb-fill-group">
+        <legend class="kb-fill-legend">Default Mask Fill</legend>
+        <div class="kb-fill-options">
+          <label class="kb-radio-card">
+            <input type="radio" name="fill-style" value="auto" />
+            <span>Auto</span>
+          </label>
+          <label class="kb-radio-card">
+            <input type="radio" name="fill-style" value="slate" />
+            <span>Flat Dark Slate</span>
+          </label>
+          <label class="kb-radio-card">
+            <input type="radio" name="fill-style" value="black" />
+            <span>Solid Black</span>
+          </label>
+        </div>
+      </fieldset>
+
+      <footer class="kb-footer">
+        Hold <kbd>E</kbd> or click a masked bar to peek
+      </footer>
+    </main>
+  </body>
+</html>

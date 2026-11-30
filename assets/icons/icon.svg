@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <rect x="5" y="5" width="118" height="118" rx="28" fill="#181c24" stroke="#303b4e" stroke-width="6"/>
+  <rect x="24" y="26" width="20" height="76" rx="5" fill="#1e222a" stroke="#4484f5" stroke-width="4"/>
+  <line x1="25" y1="84" x2="43" y2="44" stroke="#4f94ff" stroke-width="5" stroke-linecap="round"/>
+  <clipPath id="board">
+    <rect x="54" y="26" width="51" height="76" rx="6"/>
+  </clipPath>
+  <g clip-path="url(#board)">
+    <rect x="54" y="26" width="26" height="25.5" fill="#e8edf5"/>
+    <rect x="80" y="26" width="25" height="25.5" fill="#3e485c"/>
+    <rect x="54" y="51.5" width="26" height="25.5" fill="#3e485c"/>
+    <rect x="80" y="51.5" width="25" height="25.5" fill="#e8edf5"/>
+    <rect x="54" y="77" width="26" height="25" fill="#e8edf5"/>
+    <rect x="80" y="77" width="25" height="25" fill="#3e485c"/>
+  </g>
+</svg>

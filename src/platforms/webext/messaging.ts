@@ -1,0 +1,143 @@
+/**
+ * Typed Popup <-> Content <-> Background message bus.
+ * Copyright (C) 2026 micicsrb and KibitzBlock contributors
+ */
+
+import type { CanvasProbeStatus, MaskFillStyle, SolidColorVariant } from "../../core/types.js";
+import { getExtApi, type MessageSenderLike } from "./api.js";
+
+export type PageAvailabilityState =
+  | "ready"
+  | "excluded_shorts"
+  | "no_video"
+  | "pip_paused";
+
+export interface PageStatus {
+  state: PageAvailabilityState;
+  platform: "youtube";
+  channelId: string | null;
+  channelDisplayName: string | null;
+  videoId: string | null;
+  maskCount: number;
+  sessionMaskCount: number;
+  selecting: boolean;
+  canvasReadback: CanvasProbeStatus;
+  defaultMaskStyle: MaskFillStyle;
+  defaultSolidVariant: SolidColorVariant;
+}
+
+export type PopupToContentMessage =
+  | { type: "KB_GET_STATUS" }
+  | { type: "KB_START_SELECTION" }
+  | { type: "KB_CANCEL_SELECTION" }
+  | { type: "KB_CLEAR_CHANNEL_MASKS" }
+  | {
+      type: "KB_SET_FILL_STYLE";
+      style: MaskFillStyle;
+      solidVariant?: SolidColorVariant;
+    };
+
+export type ContentToBackgroundMessage = {
+  type: "KB_UPDATE_BADGE";
+  count: number;
+};
+
+export type ContentResponse =
+  | { ok: true; status: PageStatus }
+  | { ok: true; clearedCount: number }
+  | { ok: true }
+  | { ok: false; error: string };
+
+const POPUP_MESSAGE_TYPES = new Set<PopupToContentMessage["type"]>([
+  "KB_GET_STATUS",
+  "KB_START_SELECTION",
+  "KB_CANCEL_SELECTION",
+  "KB_CLEAR_CHANNEL_MASKS",
+  "KB_SET_FILL_STYLE",
+]);
+
+function isPopupToContentMessage(value: unknown): value is PopupToContentMessage {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as { type?: unknown };
+  return (
+    typeof candidate.type === "string" &&
+    POPUP_MESSAGE_TYPES.has(candidate.type as PopupToContentMessage["type"])
+  );
+}
+
+/**
+ * Send a typed message from the popup to the active tab's content script.
+ * Returns null cleanly when the active tab has no KibitzBlock content script.
+ */
+export async function sendMessageToActiveTab<T extends ContentResponse>(
+  message: PopupToContentMessage,
+): Promise<T | null> {
+  const ext = getExtApi();
+  if (!ext.tabs) return null;
+
+  try {
+    const tabs = await ext.tabs.query({ active: true, currentWindow: true });
+    const activeTab = tabs[0];
+    if (typeof activeTab?.id !== "number") {
+      return null;
+    }
+    const response = await ext.tabs.sendMessage(activeTab.id, message);
+    return (response as T) ?? null;
+  } catch {
+    // Active tab is not an eligible YouTube page or content script has not loaded yet.
+    return null;
+  }
+}
+
+/**
+ * Register a content-script message handler for popup requests.
+ * Uses sendResponse + return true for uniform Chrome/Firefox compatibility.
+ */
+export function registerContentMessageHandler(
+  handler: (message: PopupToContentMessage) => Promise<ContentResponse>,
+): () => void {
+  const ext = getExtApi();
+
+  const listener = (
+    message: unknown,
+    _sender: MessageSenderLike,
+    sendResponse: (response?: unknown) => void,
+  ): boolean | void => {
+    if (!isPopupToContentMessage(message)) {
+      return undefined;
+    }
+
+    (async () => {
+      try {
+        const result = await handler(message);
+        sendResponse(result);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "Unexpected error";
+        sendResponse({ ok: false, error: msg } satisfies ContentResponse);
+      }
+    })();
+
+    return true;
+  };
+
+  ext.runtime.onMessage.addListener(listener);
+  return () => {
+    ext.runtime.onMessage.removeListener(listener);
+  };
+}
+
+/**
+ * Notify the ephemeral background script to update the current tab's action badge.
+ */
+export async function notifyBackgroundBadge(count: number): Promise<void> {
+  const ext = getExtApi();
+  const payload: ContentToBackgroundMessage = {
+    type: "KB_UPDATE_BADGE",
+    count: Math.max(0, Math.floor(count)),
+  };
+  try {
+    await ext.runtime.sendMessage(payload);
+  } catch {
+    // Background worker may be waking or reloading; ignore transient disconnect.
+  }
+}
