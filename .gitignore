@@ -1,0 +1,42 @@
+# Dependencies
+node_modules/
+
+# Build & Store Artifacts
+dist/
+build/
+artifacts/
+web-ext-artifacts/
+*.zip
+*.xpi
+*.crx
+*.pem
+
+# Test, Coverage & Debug Outputs
+coverage/
+.vitest-cache/
+fixtures/debug-out/
+debug-out/
+tmp/
+temp/
+*.tmp
+*.log
+npm-debug.log*
+
+# Environment & Local Overrides
+.env
+.env.*
+!.env.example
+
+# Editor & IDE Clutter
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo
+*~
+
+# OS Clutter
+.DS_Store
+Thumbs.db
+Desktop.ini
