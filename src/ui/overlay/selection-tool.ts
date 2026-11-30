@@ -1,7 +1,8 @@
 /**
  * Click-to-Snap (10 fps live hover preview + single click) & 5 px drag-fallback Selection Mode
- * with a non-blocking single-row (~34px) auto-dodging pill HUD supporting multi-box roles,
- * per-mask styles (Blur restricted to non-eval), save scope, and in-place Redraw mode.
+ * with a stationary bottom-center draggable pill HUD (inline segmented pill buttons, drag grip,
+ * collapse chip, and drag-only ghost fade) supporting 2 streamlined roles (Eval / Other),
+ * per-mask styles (Blur restricted to Other), save scope (Channel / Video), and Redraw.
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  */
 
@@ -23,6 +24,7 @@ import type {
 } from "../../core/types.js";
 
 export type SelectionSaveScope = "channel" | "video";
+export type ReplaceMaskScope = "channel" | "session" | "auto";
 
 export interface SelectionCommit {
   rect: NormalizedRect;
@@ -30,9 +32,9 @@ export interface SelectionCommit {
   role: MaskRole;
   style: MaskFillStyle;
   solidVariant?: SolidColorVariant;
-  /** Present when redrawing an existing mask's bounds in-place. */
+  /** Present when redrawing an existing mask's bounds in-place or pinning an auto mask. */
   replaceMaskId?: string;
-  replaceScope?: "channel" | "session";
+  replaceScope?: ReplaceMaskScope;
 }
 
 export interface SelectionStartOptions {
@@ -43,7 +45,7 @@ export interface SelectionStartOptions {
   solidVariant?: SolidColorVariant;
   forceVideoScope?: boolean;
   replaceMaskId?: string;
-  replaceScope?: "channel" | "session";
+  replaceScope?: ReplaceMaskScope;
 }
 
 export interface SelectionToolCallbacks {
@@ -53,17 +55,17 @@ export interface SelectionToolCallbacks {
   onCancel: () => void;
 }
 
+type UiRole = "eval" | "lines";
 type HudFillChoice = "auto" | "slate" | "black" | "blur";
-type HudDock = "top" | "bottom";
 
 const HOVER_THROTTLE_MS = 100; // ~10 fps hover preview
 const DRAG_THRESHOLD_PX = 5;
 const MIN_DRAG_NORMALIZED = 0.004;
+const HUD_MARGIN_PX = 8;
 
-const HUD_TOP_OFFSET_PX = 10;
-const HUD_BOTTOM_CLEARANCE_PX = 64; // Clears YouTube/Twitch bottom player controls
-const HUD_DODGE_MARGIN_PX = 90;
-const HUD_MIN_CONTAINER_HEIGHT_PX = 220;
+function toUiRole(role: MaskRole | undefined): UiRole {
+  return role === "eval" || role === undefined ? "eval" : "lines";
+}
 
 function toHudFillChoice(style: MaskFillStyle, solidVariant: SolidColorVariant): HudFillChoice {
   if (style === "blur") return "blur";
@@ -81,15 +83,6 @@ function fromHudFillChoice(choice: HudFillChoice): {
   return { style: "sampled" };
 }
 
-function rectsOverlap(a: PixelRect, b: PixelRect): boolean {
-  return (
-    a.x < b.x + b.width &&
-    a.x + a.width > b.x &&
-    a.y < b.y + b.height &&
-    a.y + a.height > b.y
-  );
-}
-
 export class SelectionTool {
   private container: HTMLDivElement;
   private callbacks: SelectionToolCallbacks;
@@ -97,28 +90,34 @@ export class SelectionTool {
   private backdrop: HTMLDivElement;
   private previewBox: HTMLDivElement;
   private hud: HTMLDivElement;
+  private gripBtn: HTMLButtonElement;
+  private controlsWrap: HTMLDivElement;
+  private chipLabel: HTMLSpanElement;
   private redrawTag: HTMLSpanElement;
-  private roleSelect: HTMLSelectElement;
-  private styleSelect: HTMLSelectElement;
-  private blurOption: HTMLOptionElement;
+  private roleButtons: Record<UiRole, HTMLButtonElement>;
+  private fillButtons: Record<HudFillChoice, HTMLButtonElement>;
   private channelBtn: HTMLButtonElement;
   private videoBtn: HTMLButtonElement;
   private cancelBtn: HTMLButtonElement;
+  private collapseBtn: HTMLButtonElement;
   private hintEl: HTMLDivElement;
 
   private active = false;
   private canvasDegraded = false;
   private saveScope: SelectionSaveScope = "channel";
-  private selectedRole: MaskRole = "eval";
+  private selectedRole: UiRole = "eval";
   private selectedFill: HudFillChoice = "auto";
   private replaceMaskId: string | undefined;
-  private replaceScope: "channel" | "session" | undefined;
-  private hudDock: HudDock = "top";
-  private hudInteracting = false;
+  private replaceScope: ReplaceMaskScope | undefined;
+
+  private hudCollapsed = false;
+  private hudDragging = false;
+  private hudDragPointerId: number | null = null;
+  private hudDragOffset = { x: 0, y: 0 };
+  private customHudPos: { x: number; y: number } | null = null;
 
   private lastHoverTimestamp = 0;
   private lastSnapPreviewRect: NormalizedRect | null = null;
-  private lastPreviewCssBox: PixelRect | null = null;
 
   private pointerDown = false;
   private pointerId: number | null = null;
@@ -142,65 +141,69 @@ export class SelectionTool {
     this.hud.setAttribute("role", "dialog");
     this.hud.setAttribute("aria-label", "Mask selection controls");
 
+    this.gripBtn = document.createElement("button");
+    this.gripBtn.type = "button";
+    this.gripBtn.className = "kb-hud-grip";
+    this.gripBtn.textContent = "⋮⋮";
+    this.gripBtn.title = "Drag to move";
+    this.gripBtn.setAttribute("aria-label", "Drag selection toolbar to reposition");
+
+    this.controlsWrap = document.createElement("div");
+    this.controlsWrap.className = "kb-hud-controls";
+
     this.redrawTag = document.createElement("span");
     this.redrawTag.className = "kb-hud-tag";
     this.redrawTag.textContent = "Redraw";
     this.redrawTag.hidden = true;
 
-    this.roleSelect = document.createElement("select");
-    this.roleSelect.className = "kb-hud-select";
-    this.roleSelect.setAttribute("aria-label", "Mask role");
-    const roleOptions: Array<{ value: MaskRole; label: string }> = [
-      { value: "eval", label: "Eval" },
-      { value: "lines", label: "Lines" },
-      { value: "custom", label: "Custom" },
-    ];
-    for (const opt of roleOptions) {
-      const el = document.createElement("option");
-      el.value = opt.value;
-      el.textContent = opt.label;
-      this.roleSelect.appendChild(el);
-    }
+    // Inline segmented pill group: Role (Eval / Other)
+    const roleGroup = document.createElement("div");
+    roleGroup.className = "kb-hud-group";
+    roleGroup.setAttribute("role", "group");
+    roleGroup.setAttribute("aria-label", "Mask role");
 
-    this.styleSelect = document.createElement("select");
-    this.styleSelect.className = "kb-hud-select";
-    this.styleSelect.setAttribute("aria-label", "Mask style");
-    const styleOptions: Array<{ value: HudFillChoice; label: string }> = [
-      { value: "auto", label: "Auto" },
-      { value: "slate", label: "Slate" },
-      { value: "black", label: "Black" },
-      { value: "blur", label: "Blur" },
-    ];
-    let blurOptRef: HTMLOptionElement | null = null;
-    for (const opt of styleOptions) {
-      const el = document.createElement("option");
-      el.value = opt.value;
-      el.textContent = opt.label;
-      if (opt.value === "blur") {
-        blurOptRef = el;
-      }
-      this.styleSelect.appendChild(el);
-    }
-    this.blurOption = blurOptRef!;
+    const evalRoleBtn = this.createSegButton("Eval", "Mask role: Eval bar");
+    const otherRoleBtn = this.createSegButton("Other", "Mask role: Other (engine lines or box)");
+    roleGroup.append(evalRoleBtn, otherRoleBtn);
+    this.roleButtons = {
+      eval: evalRoleBtn,
+      lines: otherRoleBtn,
+    };
 
+    // Inline segmented pill group: Style (Auto / Slate / Black / Blur)
+    const styleGroup = document.createElement("div");
+    styleGroup.className = "kb-hud-group";
+    styleGroup.setAttribute("role", "group");
+    styleGroup.setAttribute("aria-label", "Mask style");
+
+    const autoFillBtn = this.createSegButton("Auto", "Mask style: Auto rim match");
+    const slateFillBtn = this.createSegButton("Slate", "Mask style: Flat Dark Slate");
+    const blackFillBtn = this.createSegButton("Black", "Mask style: Solid Black");
+    const blurFillBtn = this.createSegButton("Blur", "Mask style: Frosted Blur (Other masks only)");
+    styleGroup.append(autoFillBtn, slateFillBtn, blackFillBtn, blurFillBtn);
+    this.fillButtons = {
+      auto: autoFillBtn,
+      slate: slateFillBtn,
+      black: blackFillBtn,
+      blur: blurFillBtn,
+    };
+
+    // Inline segmented pill group: Save scope (Channel / Video)
     const scopeGroup = document.createElement("div");
     scopeGroup.className = "kb-hud-group";
     scopeGroup.setAttribute("role", "group");
     scopeGroup.setAttribute("aria-label", "Save scope");
 
-    this.channelBtn = document.createElement("button");
-    this.channelBtn.type = "button";
-    this.channelBtn.className = "kb-hud-seg-btn";
-    this.channelBtn.textContent = "Channel";
-    this.channelBtn.setAttribute("aria-label", "Save mask to channel");
-
-    this.videoBtn = document.createElement("button");
-    this.videoBtn.type = "button";
-    this.videoBtn.className = "kb-hud-seg-btn";
-    this.videoBtn.textContent = "This video";
-    this.videoBtn.setAttribute("aria-label", "Save mask for this video only");
-
+    this.channelBtn = this.createSegButton("Channel", "Save mask to channel");
+    this.videoBtn = this.createSegButton("Video", "Save mask for this video only");
     scopeGroup.append(this.channelBtn, this.videoBtn);
+
+    this.controlsWrap.append(this.redrawTag, roleGroup, styleGroup, scopeGroup);
+
+    this.chipLabel = document.createElement("span");
+    this.chipLabel.className = "kb-hud-chip";
+    this.chipLabel.textContent = "Mask";
+    this.chipLabel.hidden = true;
 
     this.cancelBtn = document.createElement("button");
     this.cancelBtn.type = "button";
@@ -208,44 +211,67 @@ export class SelectionTool {
     this.cancelBtn.textContent = "Esc";
     this.cancelBtn.setAttribute("aria-label", "Cancel selection (Escape)");
 
+    this.collapseBtn = document.createElement("button");
+    this.collapseBtn.type = "button";
+    this.collapseBtn.className = "kb-hud-collapse";
+    this.collapseBtn.textContent = "▾";
+    this.collapseBtn.title = "Collapse toolbar";
+    this.collapseBtn.setAttribute("aria-expanded", "true");
+    this.collapseBtn.setAttribute("aria-label", "Collapse selection toolbar");
+
     this.hintEl = document.createElement("div");
     this.hintEl.className = "kb-hud-hint";
 
     this.hud.append(
-      this.redrawTag,
-      this.roleSelect,
-      this.styleSelect,
-      scopeGroup,
+      this.gripBtn,
+      this.controlsWrap,
+      this.chipLabel,
       this.cancelBtn,
+      this.collapseBtn,
       this.hintEl,
     );
     this.backdrop.appendChild(this.hud);
     this.container.appendChild(this.backdrop);
 
-    // Keep HUD controls usable without triggering backdrop selection or pointer auto-dodge.
+    // Keep HUD button interactions isolated from YouTube/Twitch player play/pause handlers
+    // while keeping every HUD button 100% responsive on a single click.
     this.hud.addEventListener("pointerenter", () => {
-      this.hudInteracting = true;
-    });
-    this.hud.addEventListener("pointerleave", () => {
-      this.hudInteracting = false;
-    });
-    this.hud.addEventListener("focusin", () => {
-      this.hudInteracting = true;
-    });
-    this.hud.addEventListener("focusout", () => {
-      this.hudInteracting = false;
+      if (!this.isDragging) {
+        this.lastSnapPreviewRect = null;
+        this.hidePreview();
+      }
     });
     this.hud.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.hud.addEventListener("pointermove", (e) => e.stopPropagation());
     this.hud.addEventListener("pointerup", (e) => e.stopPropagation());
+    this.hud.addEventListener("mousedown", (e) => e.stopPropagation());
+    this.hud.addEventListener("mouseup", (e) => e.stopPropagation());
     this.hud.addEventListener("click", (e) => e.stopPropagation());
 
-    this.roleSelect.addEventListener("change", () => {
-      this.setRole(this.roleSelect.value as MaskRole);
+    // Draggable pill grip handlers.
+    this.gripBtn.addEventListener("pointerdown", this.handleHudGripDown);
+    this.gripBtn.addEventListener("pointermove", this.handleHudGripMove);
+    this.gripBtn.addEventListener("pointerup", this.handleHudGripUp);
+    this.gripBtn.addEventListener("pointercancel", this.handleHudGripUp);
+
+    this.collapseBtn.addEventListener("click", () => {
+      this.setHudCollapsed(!this.hudCollapsed);
     });
-    this.styleSelect.addEventListener("change", () => {
-      this.setFill(this.styleSelect.value as HudFillChoice);
+
+    this.roleButtons.eval.addEventListener("click", () => {
+      this.setRole("eval");
     });
+    this.roleButtons.lines.addEventListener("click", () => {
+      this.setRole("lines");
+    });
+
+    (Object.keys(this.fillButtons) as HudFillChoice[]).forEach((choice) => {
+      this.fillButtons[choice].addEventListener("click", () => {
+        if (this.fillButtons[choice].disabled) return;
+        this.setFill(choice);
+      });
+    });
+
     this.channelBtn.addEventListener("click", () => {
       if (this.channelBtn.disabled) return;
       this.setSaveScope("channel");
@@ -264,25 +290,41 @@ export class SelectionTool {
     this.backdrop.addEventListener("pointercancel", this.handlePointerCancel);
     this.backdrop.addEventListener("pointerleave", this.handlePointerLeave);
 
-    // Prevent host video player click/mousedown listeners from toggling play/pause during selection.
+    // Prevent host video player click/mousedown listeners from toggling play/pause during selection,
+    // skipping completely when the event originated inside the HUD.
     this.backdrop.addEventListener("mousedown", (e) => {
-      if (this.active) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
+      if (!this.active || this.isEventInsideHud(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
     });
     this.backdrop.addEventListener("mouseup", (e) => {
-      if (this.active) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
+      if (!this.active || this.isEventInsideHud(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
     });
     this.backdrop.addEventListener("click", (e) => {
-      if (this.active) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
+      if (!this.active || this.isEventInsideHud(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
     });
+  }
+
+  private createSegButton(label: string, ariaLabel: string): HTMLButtonElement {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "kb-hud-seg-btn";
+    btn.textContent = label;
+    btn.setAttribute("aria-label", ariaLabel);
+    btn.setAttribute("aria-pressed", "false");
+    return btn;
+  }
+
+  private isEventInsideHud(event: Event): boolean {
+    if (typeof event.composedPath === "function") {
+      return event.composedPath().includes(this.hud);
+    }
+    const target = event.target;
+    return target instanceof Node && this.hud.contains(target);
   }
 
   isActive(): boolean {
@@ -297,20 +339,21 @@ export class SelectionTool {
     this.pointerDown = false;
     this.pointerId = null;
     this.isDragging = false;
-    this.hudInteracting = false;
+    this.hudDragging = false;
+    this.hudDragPointerId = null;
     this.lastSnapPreviewRect = null;
-    this.lastPreviewCssBox = null;
     this.lastHoverTimestamp = 0;
 
     const isRedraw = Boolean(options.replaceMaskId);
     this.redrawTag.hidden = !isRedraw;
+    this.chipLabel.textContent = isRedraw ? "Redraw" : "Mask";
 
-    const initialRole: MaskRole = options.role ?? "eval";
+    const initialRole: UiRole = toUiRole(options.role);
     const safeStyle = sanitizeMaskStyle(initialRole, options.style ?? "sampled");
     this.selectedFill = toHudFillChoice(safeStyle, options.solidVariant ?? "slate");
     this.setRole(initialRole);
 
-    if (isRedraw) {
+    if (isRedraw && options.replaceScope !== "auto") {
       const targetScope: SelectionSaveScope =
         options.replaceScope === "session" ? "video" : "channel";
       this.channelBtn.disabled = targetScope !== "channel";
@@ -335,8 +378,10 @@ export class SelectionTool {
     }
 
     this.hidePreview();
+    this.resetHudPosition();
+    this.setHudCollapsed(false);
     this.backdrop.hidden = false;
-    this.setHudDock("top");
+    this.updateHudGhostState();
     window.addEventListener("keydown", this.handleKeyDown, { capture: true });
     window.addEventListener("resize", this.handleWindowResize, { passive: true });
   }
@@ -349,9 +394,10 @@ export class SelectionTool {
     this.pointerDown = false;
     this.pointerId = null;
     this.isDragging = false;
-    this.hudInteracting = false;
+    this.hudDragging = false;
+    this.hudDragPointerId = null;
     this.lastSnapPreviewRect = null;
-    this.lastPreviewCssBox = null;
+    this.hud.classList.remove("kb-hud--ghost", "kb-hud--dragging");
     this.hidePreview();
     this.clearHint();
     this.backdrop.hidden = true;
@@ -370,12 +416,16 @@ export class SelectionTool {
     this.backdrop.remove();
   }
 
-  private setRole(role: MaskRole): void {
+  private setRole(role: UiRole): void {
     this.selectedRole = role;
-    this.roleSelect.value = role;
-    this.blurOption.disabled = role === "eval";
+    this.roleButtons.eval.setAttribute("aria-pressed", role === "eval" ? "true" : "false");
+    this.roleButtons.lines.setAttribute("aria-pressed", role === "lines" ? "true" : "false");
 
-    if (role === "eval" && this.selectedFill === "blur") {
+    const blurDisabled = role === "eval";
+    this.fillButtons.blur.disabled = blurDisabled;
+    this.fillButtons.blur.title = blurDisabled ? "Blur is disabled for Eval masks" : "";
+
+    if (blurDisabled && this.selectedFill === "blur") {
       this.setFill("auto");
     } else {
       this.setFill(this.selectedFill);
@@ -385,7 +435,9 @@ export class SelectionTool {
   private setFill(fill: HudFillChoice): void {
     const safeFill = this.selectedRole === "eval" && fill === "blur" ? "auto" : fill;
     this.selectedFill = safeFill;
-    this.styleSelect.value = safeFill;
+    (Object.keys(this.fillButtons) as HudFillChoice[]).forEach((choice) => {
+      this.fillButtons[choice].setAttribute("aria-pressed", choice === safeFill ? "true" : "false");
+    });
   }
 
   private setSaveScope(scope: SelectionSaveScope): void {
@@ -394,79 +446,114 @@ export class SelectionTool {
     this.videoBtn.setAttribute("aria-pressed", scope === "video" ? "true" : "false");
   }
 
-  private setHudDock(dock: HudDock): void {
-    this.hudDock = dock;
-    this.hud.classList.toggle("kb-hud--bottom", dock === "bottom");
-
-    if (dock === "top") {
-      this.hud.style.setProperty("--kb-hud-y", "0px");
-      return;
+  private setHudCollapsed(collapsed: boolean): void {
+    this.hudCollapsed = collapsed;
+    this.controlsWrap.hidden = collapsed;
+    this.chipLabel.hidden = !collapsed;
+    this.collapseBtn.textContent = collapsed ? "▸" : "▾";
+    this.collapseBtn.title = collapsed ? "Expand toolbar" : "Collapse toolbar";
+    this.collapseBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    this.collapseBtn.setAttribute(
+      "aria-label",
+      collapsed ? "Expand selection toolbar" : "Collapse selection toolbar",
+    );
+    if (this.customHudPos) {
+      this.applyCustomHudPosition(this.customHudPos.x, this.customHudPos.y);
     }
+  }
 
+  private resetHudPosition(): void {
+    this.customHudPos = null;
+    this.hud.style.left = "";
+    this.hud.style.top = "";
+    this.hud.style.bottom = "";
+    this.hud.style.transform = "";
+    this.hud.classList.remove("kb-hud--hint-below");
+  }
+
+  private applyCustomHudPosition(rawX: number, rawY: number): void {
+    const backdropW = this.backdrop.clientWidth;
     const backdropH = this.backdrop.clientHeight;
+    const hudW = this.hud.offsetWidth || 200;
     const hudH = this.hud.offsetHeight || 34;
-    const shiftY = Math.max(0, backdropH - HUD_BOTTOM_CLEARANCE_PX - hudH - HUD_TOP_OFFSET_PX);
-    this.hud.style.setProperty("--kb-hud-y", `${Math.round(shiftY)}px`);
+
+    const maxX = Math.max(HUD_MARGIN_PX, backdropW - hudW - HUD_MARGIN_PX);
+    const maxY = Math.max(HUD_MARGIN_PX, backdropH - hudH - HUD_MARGIN_PX);
+    const x = Math.round(clamp(rawX, HUD_MARGIN_PX, maxX));
+    const y = Math.round(clamp(rawY, HUD_MARGIN_PX, maxY));
+
+    this.customHudPos = { x, y };
+    this.hud.style.left = `${x}px`;
+    this.hud.style.top = `${y}px`;
+    this.hud.style.bottom = "auto";
+    this.hud.style.transform = "none";
+    this.hud.classList.toggle("kb-hud--hint-below", y < 56);
   }
 
   /**
-   * Auto-dodge the single-row HUD between top-center and bottom-center whenever the pointer
-   * moves within ~90px vertically of the HUD edge (while keeping the HUD clickable when approached
-   * directly on-center without dragging or overlapping a snapped target).
+   * Fade the HUD to a non-blocking ghost strictly while an active box-drag gesture is in progress.
+   * Never disables pointer events on idle hover or Click-to-Snap preview so HUD controls stay clickable.
    */
-  private updateHudDodge(pt: { x: number; y: number }): void {
-    if (this.hudInteracting) return;
+  private updateHudGhostState(): void {
+    const shouldGhost = !this.hudDragging && this.isDragging;
+    this.hud.classList.toggle("kb-hud--ghost", shouldGhost);
+  }
 
-    const backdropW = this.backdrop.clientWidth;
-    const backdropH = this.backdrop.clientHeight;
-    if (backdropH < HUD_MIN_CONTAINER_HEIGHT_PX || backdropW <= 0) return;
+  private handleHudGripDown = (event: PointerEvent): void => {
+    if (!this.active || event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
 
-    const hudW = this.hud.offsetWidth || 300;
-    const hudH = this.hud.offsetHeight || 34;
-    const hudLeft = (backdropW - hudW) / 2;
-    const hudRight = hudLeft + hudW;
+    const backdropRect = this.backdrop.getBoundingClientRect();
+    const hudRect = this.hud.getBoundingClientRect();
+    const currentX = hudRect.left - backdropRect.left;
+    const currentY = hudRect.top - backdropRect.top;
 
-    const topHudRect: PixelRect = {
-      x: hudLeft,
-      y: HUD_TOP_OFFSET_PX,
-      width: hudW,
-      height: hudH,
+    this.hudDragging = true;
+    this.hudDragPointerId = event.pointerId;
+    this.hudDragOffset = {
+      x: event.clientX - backdropRect.left - currentX,
+      y: event.clientY - backdropRect.top - currentY,
     };
-    const bottomY = Math.max(HUD_TOP_OFFSET_PX, backdropH - HUD_BOTTOM_CLEARANCE_PX - hudH);
-    const bottomHudRect: PixelRect = {
-      x: hudLeft,
-      y: bottomY,
-      width: hudW,
-      height: hudH,
-    };
+    this.hud.classList.add("kb-hud--dragging");
+    this.applyCustomHudPosition(currentX, currentY);
+    this.updateHudGhostState();
 
-    const outsideHorizontalPill = pt.x < hudLeft || pt.x > hudRight;
-    const preview = this.lastPreviewCssBox;
+    try {
+      this.gripBtn.setPointerCapture(event.pointerId);
+    } catch {
+      // Ignore synthetic events without active pointer capture.
+    }
+  };
 
-    if (this.hudDock === "top") {
-      const nearTopEdge = pt.y <= topHudRect.y + topHudRect.height + HUD_DODGE_MARGIN_PX;
-      const previewHitsTop = preview !== null && rectsOverlap(preview, topHudRect);
-      const closerToTop = pt.y < bottomY - 24;
-      if (
-        (nearTopEdge && closerToTop && (this.pointerDown || outsideHorizontalPill || previewHitsTop)) ||
-        previewHitsTop
-      ) {
-        this.setHudDock("bottom");
-      }
-    } else {
-      const nearBottomEdge = pt.y >= bottomY - HUD_DODGE_MARGIN_PX;
-      const previewHitsBottom = preview !== null && rectsOverlap(preview, bottomHudRect);
-      const closerToBottom = pt.y > topHudRect.y + topHudRect.height + 24;
-      if (
-        (nearBottomEdge &&
-          closerToBottom &&
-          (this.pointerDown || outsideHorizontalPill || previewHitsBottom)) ||
-        previewHitsBottom
-      ) {
-        this.setHudDock("top");
+  private handleHudGripMove = (event: PointerEvent): void => {
+    if (!this.hudDragging) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    const backdropRect = this.backdrop.getBoundingClientRect();
+    const nextX = event.clientX - backdropRect.left - this.hudDragOffset.x;
+    const nextY = event.clientY - backdropRect.top - this.hudDragOffset.y;
+    this.applyCustomHudPosition(nextX, nextY);
+  };
+
+  private handleHudGripUp = (event: PointerEvent): void => {
+    if (!this.hudDragging) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (this.hudDragPointerId !== null) {
+      try {
+        this.gripBtn.releasePointerCapture(this.hudDragPointerId);
+      } catch {
+        // Ignore if already released.
       }
     }
-  }
+    this.hudDragging = false;
+    this.hudDragPointerId = null;
+    this.hud.classList.remove("kb-hud--dragging");
+    this.updateHudGhostState();
+  };
 
   private showHint(text: string): void {
     this.hintEl.textContent = text;
@@ -479,12 +566,10 @@ export class SelectionTool {
   }
 
   private hidePreview(): void {
-    this.lastPreviewCssBox = null;
     this.previewBox.className = "kb-preview-box";
   }
 
   private renderPreviewBox(box: PixelRect, mode: "snap" | "drag"): void {
-    this.lastPreviewCssBox = box;
     this.previewBox.className =
       mode === "snap" ? "kb-preview-box kb-preview-box--snap" : "kb-preview-box kb-preview-box--drag";
     const s = this.previewBox.style;
@@ -504,7 +589,7 @@ export class SelectionTool {
 
   private commitRect(rect: NormalizedRect): void {
     const scope = this.saveScope;
-    const role = this.selectedRole;
+    const role: MaskRole = this.selectedRole;
     const { style: rawStyle, solidVariant } = fromHudFillChoice(this.selectedFill);
     const style = sanitizeMaskStyle(role, rawStyle);
     const replaceMaskId = this.replaceMaskId;
@@ -523,8 +608,8 @@ export class SelectionTool {
 
   private handleWindowResize = (): void => {
     if (!this.active) return;
-    if (this.hudDock === "bottom") {
-      this.setHudDock("bottom");
+    if (this.customHudPos) {
+      this.applyCustomHudPosition(this.customHudPos.x, this.customHudPos.y);
     }
   };
 
@@ -538,13 +623,15 @@ export class SelectionTool {
   };
 
   private handlePointerMove = (event: PointerEvent): void => {
-    if (!this.active) return;
+    if (!this.active || this.hudDragging) return;
+    if (!this.pointerDown && this.isEventInsideHud(event)) return;
+
     const contentRect = this.callbacks.getContentRect();
     const pt = this.getRelativePoint(event);
 
     if (!contentRect) {
+      this.lastSnapPreviewRect = null;
       this.hidePreview();
-      this.updateHudDodge(pt);
       return;
     }
 
@@ -555,23 +642,44 @@ export class SelectionTool {
       }
 
       if (this.isDragging) {
-        const xMin = clamp(Math.min(this.dragStart.x, pt.x), contentRect.x, contentRect.x + contentRect.width);
-        const xMax = clamp(Math.max(this.dragStart.x, pt.x), contentRect.x, contentRect.x + contentRect.width);
-        const yMin = clamp(Math.min(this.dragStart.y, pt.y), contentRect.y, contentRect.y + contentRect.height);
-        const yMax = clamp(Math.max(this.dragStart.y, pt.y), contentRect.y, contentRect.y + contentRect.height);
+        const xMin = clamp(
+          Math.min(this.dragStart.x, pt.x),
+          contentRect.x,
+          contentRect.x + contentRect.width,
+        );
+        const xMax = clamp(
+          Math.max(this.dragStart.x, pt.x),
+          contentRect.x,
+          contentRect.x + contentRect.width,
+        );
+        const yMin = clamp(
+          Math.min(this.dragStart.y, pt.y),
+          contentRect.y,
+          contentRect.y + contentRect.height,
+        );
+        const yMax = clamp(
+          Math.max(this.dragStart.y, pt.y),
+          contentRect.y,
+          contentRect.y + contentRect.height,
+        );
         this.renderPreviewBox(
-          { x: xMin, y: yMin, width: Math.max(1, xMax - xMin), height: Math.max(1, yMax - yMin) },
+          {
+            x: xMin,
+            y: yMin,
+            width: Math.max(1, xMax - xMin),
+            height: Math.max(1, yMax - yMin),
+          },
           "drag",
         );
+        this.updateHudGhostState();
       }
-      this.updateHudDodge(pt);
       return;
     }
 
     // Idle hover: throttled (~10 fps) live Click-to-Snap preview outline.
     if (this.canvasDegraded) {
+      this.lastSnapPreviewRect = null;
       this.hidePreview();
-      this.updateHudDodge(pt);
       return;
     }
 
@@ -601,12 +709,10 @@ export class SelectionTool {
         }
       }
     }
-
-    this.updateHudDodge(pt);
   };
 
   private handlePointerDown = (event: PointerEvent): void => {
-    if (!this.active || event.button !== 0) return;
+    if (!this.active || event.button !== 0 || this.isEventInsideHud(event)) return;
     event.preventDefault();
     event.stopPropagation();
 
@@ -615,7 +721,6 @@ export class SelectionTool {
     this.pointerId = event.pointerId;
     this.dragStart = pt;
     this.isDragging = false;
-    this.updateHudDodge(pt);
     try {
       this.backdrop.setPointerCapture(event.pointerId);
     } catch {
@@ -641,6 +746,7 @@ export class SelectionTool {
     this.pointerDown = false;
     this.pointerId = null;
     this.isDragging = false;
+    this.updateHudGhostState();
 
     const contentRect = this.callbacks.getContentRect();
     if (!contentRect) {
@@ -702,6 +808,7 @@ export class SelectionTool {
     this.pointerDown = false;
     this.pointerId = null;
     this.isDragging = false;
+    this.updateHudGhostState();
     this.hidePreview();
   };
 

@@ -1,15 +1,22 @@
 /**
- * Quota-safe storage.sync (user settings & per-channel presets) and storage.local (flags/diagnostics).
+ * Quota-safe storage.sync (user settings & per-channel presets) and storage.local (bounded LRU ROI cache, flags, diagnostics).
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  */
 
+import { mergeCachedRoiEntries } from "../../core/presets/mask-merge.js";
 import {
+  canonicalizeChannelId,
+  createCachedRoiKey,
   createChannelPresetKey,
   DEFAULT_USER_SETTINGS,
+  normalizeCachedChannelRois,
   normalizeChannelPreset,
   normalizeUserSettings,
+  SCHEMA_VERSION,
 } from "../../core/presets/schema.js";
 import type {
+  CachedChannelRois,
+  CachedRoiEntry,
   CanvasProbeStatus,
   ChannelPreset,
   PlatformId,
@@ -19,6 +26,9 @@ import { getExtApi, type StorageChange } from "./api.js";
 
 export const SETTINGS_STORAGE_KEY = "settings:v1";
 export const PRESET_KEY_PREFIX = "preset:v1:";
+export const ROI_CACHE_KEY_PREFIX = "cache:v1:";
+export const MAX_CACHED_ROI_CHANNELS = 100;
+const ROI_CACHE_TOUCH_INTERVAL_MS = 60 * 60 * 1000;
 const FIRST_RUN_TOAST_KEY = "firstRunToastShown";
 const LAST_CANVAS_PROBE_KEY = "lastCanvasProbe";
 
@@ -126,6 +136,121 @@ export async function saveCanvasProbeDiagnostic(status: CanvasProbeStatus): Prom
     });
   } catch {
     // Non-fatal diagnostic write.
+  }
+}
+
+/**
+ * Load auto-detected eval bar ROIs cached for a channel in storage.local (`cache:v1:<platform>:<channelId>`).
+ */
+export async function loadCachedChannelRois(
+  platform: PlatformId,
+  channelId: string,
+): Promise<CachedChannelRois | null> {
+  const canonical = canonicalizeChannelId(platform, channelId);
+  if (!canonical) return null;
+
+  try {
+    const ext = getExtApi();
+    const key = createCachedRoiKey(platform, canonical);
+    const record = await ext.storage.local.get(key);
+    const normalized = normalizeCachedChannelRois(record[key]);
+    if (!normalized) return null;
+
+    const now = Date.now();
+    if (now - normalized.lastAccessedAt >= ROI_CACHE_TOUCH_INTERVAL_MS) {
+      const touched: CachedChannelRois = {
+        ...normalized,
+        lastAccessedAt: now,
+      };
+      void ext.storage.local.set({ [key]: touched }).catch(() => {
+        // Non-fatal LRU timestamp touch.
+      });
+      return touched;
+    }
+
+    return normalized;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Upsert auto-detected eval bar ROIs for a channel strictly into storage.local,
+ * enforcing a bounded LRU cap (`maxEntries`) so storage.local never bloats.
+ */
+export async function saveCachedChannelRois(
+  platform: PlatformId,
+  channelId: string,
+  incomingRois: readonly CachedRoiEntry[],
+  maxEntries = MAX_CACHED_ROI_CHANNELS,
+): Promise<CachedChannelRois | null> {
+  const canonical = canonicalizeChannelId(platform, channelId);
+  if (!canonical || incomingRois.length === 0) return null;
+
+  try {
+    const ext = getExtApi();
+    const key = createCachedRoiKey(platform, canonical);
+    const existingRecord = await ext.storage.local.get(key);
+    const existing = normalizeCachedChannelRois(existingRecord[key]);
+    const mergedRois = mergeCachedRoiEntries(existing?.rois ?? [], incomingRois);
+    if (mergedRois.length === 0) return null;
+
+    const next = normalizeCachedChannelRois({
+      schemaVersion: SCHEMA_VERSION,
+      platform,
+      channelId: canonical,
+      rois: mergedRois,
+      lastAccessedAt: Date.now(),
+    });
+    if (!next) return null;
+
+    await ext.storage.local.set({ [key]: next });
+    await evictExcessCachedChannelRois(Math.max(1, Math.floor(maxEntries)));
+    return next;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Delete cached auto-detected ROIs for a single channel from storage.local.
+ */
+export async function deleteCachedChannelRois(
+  platform: PlatformId,
+  channelId: string,
+): Promise<void> {
+  const canonical = canonicalizeChannelId(platform, channelId);
+  if (!canonical) return;
+
+  try {
+    const ext = getExtApi();
+    const key = createCachedRoiKey(platform, canonical);
+    await ext.storage.local.remove(key);
+  } catch {
+    // Non-fatal cache cleanup.
+  }
+}
+
+async function evictExcessCachedChannelRois(maxEntries: number): Promise<void> {
+  const ext = getExtApi();
+  const all = await ext.storage.local.get(null);
+  const entries: Array<{ key: string; lastAccessedAt: number }> = [];
+
+  for (const [key, value] of Object.entries(all)) {
+    if (!key.startsWith(ROI_CACHE_KEY_PREFIX)) continue;
+    const normalized = normalizeCachedChannelRois(value);
+    entries.push({
+      key,
+      lastAccessedAt: normalized?.lastAccessedAt ?? 0,
+    });
+  }
+
+  if (entries.length <= maxEntries) return;
+
+  entries.sort((a, b) => a.lastAccessedAt - b.lastAccessedAt);
+  const toRemove = entries.slice(0, entries.length - maxEntries).map((e) => e.key);
+  if (toRemove.length > 0) {
+    await ext.storage.local.remove(toRemove);
   }
 }
 

@@ -10,6 +10,8 @@ import type { PixelRect } from "../../core/types.js";
 export interface VideoObserverCallbacks {
   onGeometryChange: (contentRect: PixelRect | null, video: HTMLVideoElement) => void;
   onVideoReady: (video: HTMLVideoElement) => void;
+  onVideoSeeked?: (video: HTMLVideoElement) => void;
+  onPlaybackStateChange?: (playing: boolean, video: HTMLVideoElement) => void;
   onPipChange: (inPip: boolean) => void;
   onContainerReparentNeeded: (video: HTMLVideoElement) => void;
 }
@@ -66,7 +68,11 @@ export class VideoObserver {
     video.addEventListener("loadedmetadata", this.handleVideoReady);
     video.addEventListener("loadeddata", this.handleVideoReady);
     video.addEventListener("resize", this.handleVideoGeometryEvent);
+    video.addEventListener("play", this.handleVideoPlay);
     video.addEventListener("playing", this.handleVideoPlaying);
+    video.addEventListener("pause", this.handleVideoPaused);
+    video.addEventListener("ended", this.handleVideoPaused);
+    video.addEventListener("seeked", this.handleVideoSeeked);
     video.addEventListener("enterpictureinpicture", this.handleEnterPip);
     video.addEventListener("leavepictureinpicture", this.handleLeavePip);
 
@@ -150,7 +156,11 @@ export class VideoObserver {
       this.video.removeEventListener("loadedmetadata", this.handleVideoReady);
       this.video.removeEventListener("loadeddata", this.handleVideoReady);
       this.video.removeEventListener("resize", this.handleVideoGeometryEvent);
+      this.video.removeEventListener("play", this.handleVideoPlay);
       this.video.removeEventListener("playing", this.handleVideoPlaying);
+      this.video.removeEventListener("pause", this.handleVideoPaused);
+      this.video.removeEventListener("ended", this.handleVideoPaused);
+      this.video.removeEventListener("seeked", this.handleVideoSeeked);
       this.video.removeEventListener("enterpictureinpicture", this.handleEnterPip);
       this.video.removeEventListener("leavepictureinpicture", this.handleLeavePip);
     }
@@ -173,11 +183,30 @@ export class VideoObserver {
     }
   };
 
+  private handleVideoPlay = (): void => {
+    if (!this.video) return;
+    this.callbacks.onPlaybackStateChange?.(true, this.video);
+  };
+
   private handleVideoPlaying = (): void => {
     if (!this.video) return;
     this.scheduleGeometryUpdate();
     if (this.video.readyState >= 2 && this.video.videoWidth > 0 && this.video.videoHeight > 0) {
       this.callbacks.onVideoReady(this.video);
+    }
+    this.callbacks.onPlaybackStateChange?.(true, this.video);
+  };
+
+  private handleVideoPaused = (): void => {
+    if (!this.video) return;
+    this.callbacks.onPlaybackStateChange?.(false, this.video);
+  };
+
+  private handleVideoSeeked = (): void => {
+    if (!this.video) return;
+    this.scheduleGeometryUpdate();
+    if (this.video.readyState >= 2 && this.video.videoWidth > 0 && this.video.videoHeight > 0) {
+      this.callbacks.onVideoSeeked?.(this.video);
     }
   };
 

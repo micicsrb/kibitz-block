@@ -5,7 +5,7 @@
  * ZERO browser, WebExtension, DOM, or Node imports permitted in src/core/.
  */
 
-import { clamp, normalizeRect, round4 } from "../geometry/content-rect.js";
+import { clamp, normalizeRect } from "../geometry/content-rect.js";
 import type { NormalizedRect } from "../types.js";
 import type { BoardSide } from "./chessboard.js";
 import { computeRectIou, type EvalBarDetection, type EvalBarKind } from "./eval-detector.js";
@@ -36,10 +36,29 @@ export interface TemporalTrackerOptions {
   rememberHiddenTicks?: number;
   /** Minimum IoU (or horizontal/vertical proximity) to associate a detection with an existing track (default 0.45). */
   matchIouThreshold?: number;
-  /** Normalized coordinate deadband below which minor 1-2 px jitter is frozen completely (default 0.003). */
+  /** Normalized coordinate deadband below which 1 px quantization flicker stays frozen while locked (default 0.0015). */
   jitterDeadbandNorm?: number;
-  /** Smoothing factor (0..1) applied when a locked bar drifts beyond the jitter deadband (default 0.25). */
-  smoothingAlpha?: number;
+}
+
+/** Detection input accepted by `TemporalEvalTracker.update()`. */
+export interface TemporalDetectionInput extends EvalBarDetection {
+  /** Optional flag marking a fast-path verified cached/bundled ROI eligible for 1-tick lock. */
+  readonly trusted?: boolean;
+}
+
+/** Per-tick behavior overrides for `TemporalEvalTracker.update()`. */
+export interface TemporalUpdateOptions {
+  /** Lock new detections on this tick immediately (used for fast-path verified cached/bundled ROIs). */
+  immediateLock?: boolean;
+  /** Transition missed locked tracks to hidden immediately (used on discontinuous video seeks). */
+  immediateHide?: boolean;
+}
+
+/** Lightweight view of tracked bars for fast-path ROI re-verification. */
+export interface TrackedRoiCandidate {
+  readonly rect: NormalizedRect;
+  readonly boardSide: BoardSide;
+  readonly state: "locked" | "hidden" | "candidate";
 }
 
 /** Immutable snapshot returned on every tracker tick. */
@@ -73,31 +92,18 @@ function maxEdgeDelta(a: NormalizedRect, b: NormalizedRect): number {
   return Math.max(dx0, dy0, dx1, dy1);
 }
 
-function smoothRect(
+function snapRectWithDeadband(
   current: NormalizedRect,
   target: NormalizedRect,
   deadbandNorm: number,
-  alpha: number,
 ): NormalizedRect {
-  // Freeze completely against sub-pixel / 1-2 px downscale jitter.
+  // Freeze completely against 1 px quantization flicker while locked.
   if (maxEdgeDelta(current, target) <= deadbandNorm) {
     return current;
   }
 
-  const blend = (a: number, b: number): number => a + (b - a) * alpha;
-  const x1 = blend(current.x, target.x);
-  const y1 = blend(current.y, target.y);
-  const x2 = blend(current.x + current.w, target.x + target.w);
-  const y2 = blend(current.y + current.h, target.y + target.h);
-
-  const next = normalizeRect({
-    x: round4(x1),
-    y: round4(y1),
-    w: round4(Math.max(0.001, x2 - x1)),
-    h: round4(Math.max(0.001, y2 - y1)),
-  });
-
-  return next ?? current;
+  // Snap immediately in 1 tick on real shifts (zero slow EMA crawling).
+  return normalizeRect(target) ?? current;
 }
 
 function isSpatialMatch(
@@ -141,7 +147,6 @@ export class TemporalEvalTracker {
   private readonly rememberHiddenTicks: number;
   private readonly matchIouThreshold: number;
   private readonly jitterDeadbandNorm: number;
-  private readonly smoothingAlpha: number;
 
   private tracks: InternalTrack[] = [];
   private tickCount = 0;
@@ -153,8 +158,7 @@ export class TemporalEvalTracker {
     this.relockTicks = Math.max(1, Math.round(options?.relockTicks ?? 1));
     this.rememberHiddenTicks = Math.max(1, Math.round(options?.rememberHiddenTicks ?? 90));
     this.matchIouThreshold = clamp(options?.matchIouThreshold ?? 0.45, 0.1, 0.95);
-    this.jitterDeadbandNorm = clamp(options?.jitterDeadbandNorm ?? 0.003, 0, 0.02);
-    this.smoothingAlpha = clamp(options?.smoothingAlpha ?? 0.25, 0.05, 1);
+    this.jitterDeadbandNorm = clamp(options?.jitterDeadbandNorm ?? 0.0015, 0, 0.01);
   }
 
   /** Reset all tracks and counters (e.g. on SPA navigation or new video load). */
@@ -164,8 +168,13 @@ export class TemporalEvalTracker {
   }
 
   /** Advance the temporal tracker by one sampled video tick. */
-  update(detections: readonly EvalBarDetection[]): TemporalTrackerSnapshot {
+  update(
+    detections: readonly TemporalDetectionInput[],
+    options?: TemporalUpdateOptions,
+  ): TemporalTrackerSnapshot {
     this.tickCount += 1;
+    const immediateLock = Boolean(options?.immediateLock);
+    const immediateHide = Boolean(options?.immediateHide);
 
     const usedDet = new Uint8Array(detections.length);
     const matchedTrackIds = new Set<string>();
@@ -206,21 +215,12 @@ export class TemporalEvalTracker {
       track.missedTicks = 0;
 
       if (track.state === "locked") {
-        track.rect = smoothRect(
-          track.rect,
-          det.rect,
-          this.jitterDeadbandNorm,
-          this.smoothingAlpha,
-        );
+        track.rect = snapRectWithDeadband(track.rect, det.rect, this.jitterDeadbandNorm);
         track.lockedTicks += 1;
       } else if (track.state === "hidden") {
         track.relockHits += 1;
-        track.rect = smoothRect(
-          track.rect,
-          det.rect,
-          this.jitterDeadbandNorm,
-          Math.max(0.5, this.smoothingAlpha),
-        );
+        // Snap immediately to the latest verified box on re-lock (no slow crawl).
+        track.rect = normalizeRect(det.rect) ?? track.rect;
         if (track.relockHits >= this.relockTicks) {
           track.state = "locked";
           track.hiddenTicks = 0;
@@ -228,10 +228,10 @@ export class TemporalEvalTracker {
           track.lockedTicks += 1;
         }
       } else {
-        // Candidate track accumulating consecutive confirmations.
+        // Candidate track accumulating consecutive confirmations: snap directly to latest box.
         track.hits += 1;
-        track.rect = smoothRect(track.rect, det.rect, 0, 0.5);
-        if (track.hits >= this.lockTicks) {
+        track.rect = normalizeRect(det.rect) ?? track.rect;
+        if (immediateLock || det.trusted || track.hits >= this.lockTicks) {
           track.state = "locked";
           track.lockedTicks = 1;
         }
@@ -253,7 +253,7 @@ export class TemporalEvalTracker {
 
       if (track.state === "locked") {
         track.missedTicks += 1;
-        if (track.missedTicks >= this.hideAfterMissedTicks) {
+        if (immediateHide || track.missedTicks >= this.hideAfterMissedTicks) {
           track.state = "hidden";
           track.hiddenTicks = 1;
           track.relockHits = 0;
@@ -274,15 +274,16 @@ export class TemporalEvalTracker {
     for (let i = 0; i < detections.length; i++) {
       if (usedDet[i]) continue;
       const det = detections[i]!;
+      const shouldLockNow = immediateLock || Boolean(det.trusted) || this.lockTicks <= 1;
       const track: InternalTrack = {
         id: `t${this.nextTrackId++}`,
-        state: this.lockTicks <= 1 ? "locked" : "candidate",
+        state: shouldLockNow ? "locked" : "candidate",
         rect: det.rect,
         boardSide: det.boardSide,
         kind: det.kind,
         confidence: det.confidence,
         hits: 1,
-        lockedTicks: this.lockTicks <= 1 ? 1 : 0,
+        lockedTicks: shouldLockNow ? 1 : 0,
         missedTicks: 0,
         hiddenTicks: 0,
         relockHits: 0,
@@ -292,6 +293,23 @@ export class TemporalEvalTracker {
 
     this.tracks = surviving;
     return this.getSnapshot();
+  }
+
+  /** Return active locked, hidden, and candidate tracks for fast-path ROI re-verification. */
+  getTrackedCandidates(): TrackedRoiCandidate[] {
+    const statePriority: Record<InternalTrack["state"], number> = {
+      locked: 0,
+      hidden: 1,
+      candidate: 2,
+    };
+    return this.tracks
+      .slice()
+      .sort((a, b) => statePriority[a.state] - statePriority[b.state])
+      .map((t) => ({
+        rect: t.rect,
+        boardSide: t.boardSide,
+        state: t.state,
+      }));
   }
 
   /** Read the current tracker snapshot without advancing a tick. */

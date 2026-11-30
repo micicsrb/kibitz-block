@@ -48,7 +48,7 @@ describe("detectEvalBars (synthetic CV regression suite)", () => {
     expect(computeRectIou(det.rect, gt)).toBeGreaterThanOrEqual(0.85);
   });
 
-  it("detects a flush 0px-gap Chess.com purple/white board with ZERO board encroachment", () => {
+  it("detects a flush 0px-gap Chess.com purple/white board with bounded seam coverage outside rank digits", () => {
     const frame = createFrame(480, 270, [34, 24, 58]);
     const boardX = 148;
     drawChessboard(frame, {
@@ -76,8 +76,10 @@ describe("detectEvalBars (synthetic CV regression suite)", () => {
     expect(det.boardSide).toBe("right");
     expect(det.kind).toBe("bimodal");
     expect(computeRectIou(det.rect, gt)).toBeGreaterThanOrEqual(0.85);
-    // Board-facing right edge MUST NOT cross into boardX (strict zero board encroachment).
-    expect(det.rect.x + det.rect.w).toBeLessThanOrEqual(boardX / frame.width + 1e-6);
+    // Flush seam extends ~0.0009 across boardX to cover YUV 4:2:0 white chroma bleed without touching rank digits (~0.004+ inside board).
+    const boardLeftNorm = boardX / frame.width;
+    expect(det.rect.x + det.rect.w).toBeGreaterThanOrEqual(boardLeftNorm + 0.0005);
+    expect(det.rect.x + det.rect.w).toBeLessThanOrEqual(boardLeftNorm + 0.0014);
   });
 
   it("detects a Lichess right-side beveled low-contrast eval bar (boardSide: left)", () => {
@@ -110,8 +112,10 @@ describe("detectEvalBars (synthetic CV regression suite)", () => {
     expect(det.boardSide).toBe("left");
     expect(det.kind).toBe("bimodal");
     expect(computeRectIou(det.rect, gt)).toBeGreaterThanOrEqual(0.80);
-    // Board-facing left edge MUST NOT cross left into the chessboard.
-    expect(det.rect.x).toBeGreaterThanOrEqual(barX / frame.width - 1e-6);
+    // Flush board-facing left edge covers seam (~0.0009 anti-chroma-bleed) without encroaching into rank digits.
+    const barLeftNorm = barX / frame.width;
+    expect(det.rect.x).toBeLessThanOrEqual(barLeftNorm - 0.0005);
+    expect(det.rect.x).toBeGreaterThanOrEqual(barLeftNorm - 0.0014);
   });
 
   it("detects a 100% solid white mate eval bar (uniform)", () => {
@@ -501,9 +505,161 @@ describe("detectEvalBars (synthetic CV regression suite)", () => {
     const det = dets[0]!;
     expect(Math.abs(det.rect.y - gt.y)).toBeLessThan(0.003);
     expect(Math.abs(det.rect.y + det.rect.h - (gt.y + gt.h))).toBeLessThan(0.003);
-    // Strict zero board encroachment on flush right edge.
-    expect(det.rect.x + det.rect.w).toBeLessThanOrEqual(boardX / frame.width + 1e-6);
+    // Bounded flush seam anti-chroma overlap (~0.0009), well clear of rank digits.
+    expect(det.rect.x + det.rect.w).toBeGreaterThanOrEqual(boardX / frame.width + 0.0005);
+    expect(det.rect.x + det.rect.w).toBeLessThanOrEqual(boardX / frame.width + 0.0014);
+    expect(computeRectIou(det.rect, gt)).toBeGreaterThanOrEqual(0.85);
+  });
+
+  it("returns 0 false positives on Lichess-style empty dark background gutter next to a segmented or solid sidebar", () => {
+    // Case 1: Lichess dark theme without eval bar (board + dark background gap + segmented clocks/move list).
+    const segmented = createFrame(480, 270, [22, 21, 18]);
+    const boardX = 88;
+    const boardY = 24;
+    const boardSize = 216;
+    drawChessboard(segmented, {
+      x: boardX,
+      y: boardY,
+      size: boardSize,
+      lightSquare: [240, 217, 181],
+      darkSquare: [181, 136, 99],
+      withPieces: true,
+    });
+    // Segmented right sidebar starting 8 px right of board (leaving an 8 px dark background gutter).
+    const sidebarX = boardX + boardSize + 8;
+    fillRect(segmented, sidebarX, boardY, 120, 32, [42, 41, 38]); // Top clock
+    fillRect(segmented, sidebarX, boardY + 46, 120, 124, [38, 37, 34]); // Move list (14 px gap above & below)
+    fillRect(segmented, sidebarX, boardY + 184, 120, 32, [42, 41, 38]); // Bottom clock
+    expect(detectEvalBars(segmented)).toEqual([]);
+
+    // Case 2: Continuous solid sidebar next to seamless dark background gutter (no horizontal cap boundary, no cap text).
+    const continuous = createFrame(480, 270, [22, 21, 18]);
+    drawChessboard(continuous, {
+      x: boardX,
+      y: boardY,
+      size: boardSize,
+      lightSquare: [240, 217, 181],
+      darkSquare: [181, 136, 99],
+      withPieces: true,
+    });
+    fillRect(continuous, sidebarX, boardY, 120, boardSize, [68, 66, 62]);
+    expect(detectEvalBars(continuous)).toEqual([]);
+  });
+
+  it("covers a slightly over-tall OBS eval bar extending ~2-3% above boardTop and below boardBottom", () => {
+    const frame = createFrame(480, 270, [24, 28, 38]);
+    const boardX = 140;
+    const boardY = 30;
+    const boardSize = 200;
+    drawChessboard(frame, {
+      x: boardX,
+      y: boardY,
+      size: boardSize,
+      lightSquare: [238, 238, 210],
+      darkSquare: [118, 150, 86],
+      withPieces: true,
+    });
+
+    // Eval bar protrudes 5 px (2.5% of board height) above boardTop and 4 px (2%) below boardBottom.
+    const barY = boardY - 5;
+    const barH = boardSize + 9;
+    const gt = drawEvalBar(frame, {
+      x: boardX - 11,
+      y: barY,
+      width: 10,
+      height: barH,
+      topColor: [64, 62, 58],
+      bottomColor: [248, 248, 248],
+      splitFrac: 0.48,
+    });
+
+    const dets = detectEvalBars(frame);
+    expect(dets).toHaveLength(1);
+    const det = dets[0]!;
+    // Must extend cleanly over both protruding caps.
+    expect(det.rect.y).toBeLessThanOrEqual(gt.y + 0.002);
+    expect(det.rect.y + det.rect.h).toBeGreaterThanOrEqual(gt.y + gt.h - 0.002);
     expect(computeRectIou(det.rect, gt)).toBeGreaterThanOrEqual(0.90);
+  });
+
+  it("detects a thin bimodal mini-board eval bar on a pure-black studio backdrop", () => {
+    const frame = createFrame(480, 270, [0, 0, 0]);
+    const boardX = 368;
+    const boardY = 148;
+    const boardSize = 96;
+    drawChessboard(frame, {
+      x: boardX,
+      y: boardY,
+      size: boardSize,
+      lightSquare: [236, 236, 212],
+      darkSquare: [118, 150, 86],
+      withPieces: true,
+    });
+    // Dark top 72% blends into pure-black backdrop; bright white bottom 28% has crisp outer contrast.
+    const gt = drawEvalBar(frame, {
+      x: boardX - 6,
+      y: boardY,
+      width: 5,
+      height: boardSize,
+      topColor: [12, 12, 14],
+      bottomColor: [250, 250, 250],
+      splitFrac: 0.72,
+    });
+
+    const dets = detectEvalBars(frame);
+    expect(dets).toHaveLength(1);
+    expect(dets[0]!.boardSide).toBe("right");
+    expect(dets[0]!.kind).toBe("bimodal");
+    expect(computeRectIou(dets[0]!.rect, gt)).toBeGreaterThanOrEqual(0.80);
+  });
+
+  it("extends flush white-segment bars ~0.0009 across the board seam without touching rank digits", () => {
+    const frame = createFrame(480, 270, [24, 24, 28]);
+    const boardX = 144;
+    const boardY = 26;
+    const boardSize = 208;
+    const sq = boardSize / 8; // 26 px per square; rank digits sit ~3-6 px inside boardX
+
+    drawChessboard(frame, {
+      x: boardX,
+      y: boardY,
+      size: boardSize,
+      lightSquare: [238, 238, 210],
+      darkSquare: [118, 150, 86],
+      withPieces: true,
+    });
+
+    // Draw simulated rank digits ("8".."1") starting 3 px inside the board's left edge (~0.00625 norm).
+    const rankDigitLeftX = boardX + 3;
+    for (let rank = 0; rank < 8; rank++) {
+      const ry = Math.round(boardY + rank * sq + 3);
+      fillRect(frame, rankDigitLeftX, ry, 3, 5, rank % 2 === 0 ? [118, 150, 86] : [238, 238, 210]);
+    }
+
+    // Flush eval bar with bright white bottom segment directly abutting boardX.
+    const gt = drawEvalBar(frame, {
+      x: boardX - 10,
+      y: boardY,
+      width: 10,
+      height: boardSize,
+      topColor: [56, 54, 52],
+      bottomColor: [255, 255, 255],
+      splitFrac: 0.35,
+    });
+
+    const dets = detectEvalBars(frame);
+    expect(dets).toHaveLength(1);
+    const det = dets[0]!;
+    const boardLeftNorm = boardX / frame.width;
+    const rankDigitLeftNorm = rankDigitLeftX / frame.width;
+    const predRight = det.rect.x + det.rect.w;
+
+    // Covers the flush seam (~0.0009) so YUV 4:2:0 white chroma bleed never leaks.
+    expect(predRight).toBeGreaterThanOrEqual(boardLeftNorm + 0.0007);
+    expect(predRight).toBeLessThanOrEqual(boardLeftNorm + 0.0013);
+    // Stays well outside the rank-digit region inside the first file.
+    expect(predRight).toBeLessThan(rankDigitLeftNorm - 0.002);
+    expect(computeRectIou(det.rect, gt)).toBeGreaterThanOrEqual(0.85);
   });
 
   it("handles degenerate or tiny frame buffers safely", () => {

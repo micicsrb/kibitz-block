@@ -313,6 +313,24 @@ function validateStrictMask(
     }
   }
 
+  if (input.verificationMode !== undefined) {
+    if (input.verificationMode !== "verified" && input.verificationMode !== "static") {
+      return { ok: false, error: `${path}.verificationMode must be "verified" or "static".` };
+    }
+    if (role === "eval" || input.verificationMode === "static") {
+      mask.verificationMode = input.verificationMode;
+    }
+  }
+
+  if (input.boardSide !== undefined) {
+    if (input.boardSide !== "left" && input.boardSide !== "right") {
+      return { ok: false, error: `${path}.boardSide must be "left" or "right".` };
+    }
+    if (role === "eval") {
+      mask.boardSide = input.boardSide;
+    }
+  }
+
   return { ok: true, mask };
 }
 

@@ -3,10 +3,12 @@
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  */
 
-import type { ChessMatchReason } from "../../core/presets/matcher.js";
+import type { TemporalTrackerPhase } from "../../core/cv/temporal.js";
+import type { ActivationReason, ChessMatchReason } from "../../core/presets/matcher.js";
 import type {
   ActivationMode,
   CanvasProbeStatus,
+  ChannelRule,
   MaskFillStyle,
   MaskRole,
   PlatformId,
@@ -23,12 +25,15 @@ export type PageAvailabilityState =
   | "no_video"
   | "pip_paused";
 
+export type MaskScope = "channel" | "session" | "auto";
+
 export interface MaskSummary {
   id: string;
   role: MaskRole;
   style: MaskFillStyle;
   solidVariant?: SolidColorVariant;
-  scope: "channel" | "session";
+  scope: MaskScope;
+  verificationMode?: "verified" | "static";
   label?: string;
 }
 
@@ -42,11 +47,16 @@ export interface PageStatus {
   videoTitle: string | null;
   twitchCategory: string | null;
   activationMode: ActivationMode;
+  activationReason: ActivationReason;
+  channelRule: ChannelRule | null;
   tabOverride: "active" | "paused" | null;
   matchReason: ChessMatchReason;
   masks: MaskSummary[];
   maskCount: number;
   sessionMaskCount: number;
+  autoMaskCount: number;
+  autoDetectActive: boolean;
+  autoDetectPhase: TemporalTrackerPhase;
   selecting: boolean;
   canvasReadback: CanvasProbeStatus;
   defaultMaskStyle: MaskFillStyle;
@@ -63,18 +73,18 @@ export type PopupToContentMessage =
       style?: MaskFillStyle;
       solidVariant?: SolidColorVariant;
       replaceMaskId?: string;
-      replaceScope?: "channel" | "session";
+      replaceScope?: MaskScope;
     }
   | { type: "KB_CANCEL_SELECTION" }
   | {
       type: "KB_UPDATE_MASK";
       maskId: string;
-      scope: "channel" | "session";
+      scope: MaskScope;
       role: MaskRole;
       style: MaskFillStyle;
       solidVariant?: SolidColorVariant;
     }
-  | { type: "KB_DELETE_MASK"; maskId: string; scope: "channel" | "session" }
+  | { type: "KB_DELETE_MASK"; maskId: string; scope: MaskScope }
   | { type: "KB_CLEAR_CHANNEL_MASKS" }
   | {
       type: "KB_SET_FILL_STYLE";
@@ -82,6 +92,7 @@ export type PopupToContentMessage =
       solidVariant?: SolidColorVariant;
     }
   | { type: "KB_TOGGLE_TAB_ACTIVE" }
+  | { type: "KB_SET_CHANNEL_RULE"; rule: ChannelRule | null }
   | { type: "KB_UPDATE_SETTINGS"; patch: Partial<UserSettings> };
 
 export type ContentToBackgroundMessage = {
@@ -104,6 +115,7 @@ const POPUP_MESSAGE_TYPES = new Set<PopupToContentMessage["type"]>([
   "KB_CLEAR_CHANNEL_MASKS",
   "KB_SET_FILL_STYLE",
   "KB_TOGGLE_TAB_ACTIVE",
+  "KB_SET_CHANNEL_RULE",
   "KB_UPDATE_SETTINGS",
 ]);
 

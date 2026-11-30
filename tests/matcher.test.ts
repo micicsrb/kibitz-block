@@ -172,4 +172,90 @@ describe("matcher — Smart Auto chess-only dormancy classifier", () => {
     expect(manualOnly.dormant).toBe(false);
     expect(manualOnly.reason).toBe("manual_only");
   });
+
+  it("enforces channelRules allow/block precedence over ActivationMode while per-tab Wake/Pause still overrides", () => {
+    const nonChessChannel = {
+      platform: "youtube" as const,
+      channelId: "@chefchannel",
+      channelDisplayName: "ChefChannel",
+      title: "Cooking Pasta at Home",
+    };
+
+    const chessChannel = {
+      platform: "twitch" as const,
+      channelId: "gmhikaru",
+      channelDisplayName: "GMHikaru",
+      twitchCategory: "Chess",
+      title: "Titled Tuesday!",
+      hasSavedPreset: true,
+      hasBundledPreset: true,
+    };
+
+    // "allow" forces active in Smart Auto on a non-chess channel and in Manual Only.
+    const allowSmart = evaluateActivation({
+      settings: {
+        enabled: true,
+        activationMode: "smart_auto",
+        channelRules: { "youtube:@chefchannel": "allow" },
+      },
+      context: nonChessChannel,
+      hasActiveMasks: false,
+    });
+    expect(allowSmart.active).toBe(true);
+    expect(allowSmart.dormant).toBe(false);
+    expect(allowSmart.reason).toBe("channel_rule_allow");
+
+    const allowManual = evaluateActivation({
+      settings: {
+        enabled: true,
+        activationMode: "manual_only",
+        channelRules: { "youtube:@chefchannel": "allow" },
+      },
+      context: nonChessChannel,
+      hasActiveMasks: false,
+    });
+    expect(allowManual.active).toBe(true);
+    expect(allowManual.reason).toBe("channel_rule_allow");
+
+    // "block" forces dormant/disabled even in Always On with Twitch Chess + saved/bundled presets.
+    const blockAlwaysOn = evaluateActivation({
+      settings: {
+        enabled: true,
+        activationMode: "always_on",
+        channelRules: { "twitch:gmhikaru": "block" },
+      },
+      context: chessChannel,
+      hasActiveMasks: true,
+    });
+    expect(blockAlwaysOn.active).toBe(false);
+    expect(blockAlwaysOn.dormant).toBe(true);
+    expect(blockAlwaysOn.reason).toBe("channel_rule_block");
+
+    // Manual per-tab Wake/Pause still overrides channelRules for the current session only.
+    const wakeOverBlock = evaluateActivation({
+      settings: {
+        enabled: true,
+        activationMode: "always_on",
+        channelRules: { "twitch:gmhikaru": "block" },
+      },
+      context: chessChannel,
+      hasActiveMasks: false,
+      tabOverride: "active",
+    });
+    expect(wakeOverBlock.active).toBe(true);
+    expect(wakeOverBlock.reason).toBe("tab_override_active");
+
+    const pauseOverAllow = evaluateActivation({
+      settings: {
+        enabled: true,
+        activationMode: "smart_auto",
+        channelRules: { "youtube:@chefchannel": "allow" },
+      },
+      context: nonChessChannel,
+      hasActiveMasks: false,
+      tabOverride: "paused",
+    });
+    expect(pauseOverAllow.active).toBe(false);
+    expect(pauseOverAllow.reason).toBe("tab_override_paused");
+  });
 });

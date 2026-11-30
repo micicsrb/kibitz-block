@@ -5,7 +5,9 @@
  * ZERO browser, WebExtension, or DOM references permitted in src/core/.
  */
 
-import type { PlatformId, UserSettings } from "../types.js";
+import type { ChannelRule, PlatformId, UserSettings } from "../types.js";
+import { hasBundledChannelPreset } from "./bundled-presets.js";
+import { getChannelRule } from "./schema.js";
 
 export interface PageMatchContext {
   platform: PlatformId;
@@ -44,6 +46,8 @@ export type ActivationReason =
   | "disabled_global"
   | "tab_override_paused"
   | "tab_override_active"
+  | "channel_rule_allow"
+  | "channel_rule_block"
   | "always_on"
   | "manual_only"
   | "smart_auto_matched"
@@ -252,6 +256,14 @@ export function matchChessContext(ctx: PageMatchContext): ChessMatchResult {
     };
   }
 
+  if (hasBundledChannelPreset(ctx.platform, ctx.channelId)) {
+    return {
+      isChess: true,
+      reason: "bundled_preset",
+      matchedSignal: ctx.channelId?.trim().toLowerCase() ?? undefined,
+    };
+  }
+
   return {
     isChess: false,
     reason: "none",
@@ -263,7 +275,9 @@ export function matchChessContext(ctx: PageMatchContext): ChessMatchResult {
  * into a single deterministic activation decision.
  */
 export function evaluateActivation(input: {
-  settings: Pick<UserSettings, "enabled" | "activationMode">;
+  settings: Pick<UserSettings, "enabled" | "activationMode"> & {
+    channelRules?: Readonly<Record<string, ChannelRule>>;
+  };
   context: PageMatchContext;
   hasActiveMasks: boolean;
   tabOverride?: "active" | "paused" | null;
@@ -293,6 +307,29 @@ export function evaluateActivation(input: {
       active: false,
       dormant: false,
       reason: "disabled_global",
+      match,
+    };
+  }
+
+  // Persistent per-channel rules take precedence over ActivationMode and presets.
+  const channelRule = getChannelRule(
+    input.settings.channelRules,
+    input.context.platform,
+    input.context.channelId,
+  );
+  if (channelRule === "block") {
+    return {
+      active: false,
+      dormant: true,
+      reason: "channel_rule_block",
+      match,
+    };
+  }
+  if (channelRule === "allow") {
+    return {
+      active: true,
+      dormant: false,
+      reason: "channel_rule_allow",
       match,
     };
   }

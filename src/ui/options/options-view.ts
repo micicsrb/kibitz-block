@@ -11,6 +11,8 @@ import { EXTERNAL_LINKS } from "../../config/links.js";
 import {
   normalizeRecordedPeekKey,
   normalizeUserSettings,
+  parseChannelRuleKey,
+  updateChannelRules,
 } from "../../core/presets/schema.js";
 import {
   channelPresetToSharePayload,
@@ -68,19 +70,16 @@ function formatDurationSeconds(ms: number): string {
 
 function summarizePresetMasks(preset: ChannelPreset): string {
   let evalCount = 0;
-  let linesCount = 0;
-  let customCount = 0;
+  let otherCount = 0;
   for (const variant of preset.variants) {
     for (const mask of variant.masks) {
       if (mask.role === "eval") evalCount += 1;
-      else if (mask.role === "lines") linesCount += 1;
-      else customCount += 1;
+      else otherCount += 1;
     }
   }
   const parts: string[] = [];
   if (evalCount > 0) parts.push(`${evalCount} eval`);
-  if (linesCount > 0) parts.push(`${linesCount} lines`);
-  if (customCount > 0) parts.push(`${customCount} custom`);
+  if (otherCount > 0) parts.push(`${otherCount} other`);
   return parts.join(", ") || "0 masks";
 }
 
@@ -113,6 +112,7 @@ async function copyText(text: string): Promise<boolean> {
 export async function initOptionsView(): Promise<void> {
   const saveStatusEl = document.getElementById("kb-save-status");
   const enabledInput = document.getElementById("opt-enabled") as HTMLInputElement | null;
+  const autoDetectInput = document.getElementById("opt-auto-detect") as HTMLInputElement | null;
   const modeRadios = Array.from(
     document.querySelectorAll<HTMLInputElement>('input[name="activationMode"]'),
   );
@@ -125,12 +125,19 @@ export async function initOptionsView(): Promise<void> {
   const hotkeyStatusEl = document.getElementById("opt-hotkey-status");
   const peekDurationInput = document.getElementById("opt-peek-duration") as HTMLInputElement | null;
   const peekDurationVal = document.getElementById("opt-peek-duration-val");
+  const peekHoveredBoardInput = document.getElementById(
+    "opt-peek-hovered-board",
+  ) as HTMLInputElement | null;
   const hoverPeekInput = document.getElementById("opt-hover-peek") as HTMLInputElement | null;
   const hoverDelayInput = document.getElementById("opt-hover-delay") as HTMLInputElement | null;
   const hoverDelayVal = document.getElementById("opt-hover-delay-val");
   const guessEvalInput = document.getElementById("opt-guess-eval") as HTMLInputElement | null;
   const streamerModeInput = document.getElementById("opt-streamer-mode") as HTMLInputElement | null;
   const ytProgressInput = document.getElementById("opt-yt-progress") as HTMLInputElement | null;
+
+  const rulesCountEl = document.getElementById("kb-rules-count");
+  const rulesEmptyEl = document.getElementById("kb-rules-empty");
+  const rulesListEl = document.getElementById("kb-rules-list");
 
   const importForm = document.getElementById("kb-import-form") as HTMLFormElement | null;
   const importCodeInput = document.getElementById("kb-import-code") as HTMLTextAreaElement | null;
@@ -153,18 +160,23 @@ export async function initOptionsView(): Promise<void> {
   if (
     !saveStatusEl ||
     !enabledInput ||
+    !autoDetectInput ||
     !peekKeyDisplay ||
     !peekRecordBtn ||
     !peekResetBtn ||
     !hotkeyStatusEl ||
     !peekDurationInput ||
     !peekDurationVal ||
+    !peekHoveredBoardInput ||
     !hoverPeekInput ||
     !hoverDelayInput ||
     !hoverDelayVal ||
     !guessEvalInput ||
     !streamerModeInput ||
     !ytProgressInput ||
+    !rulesCountEl ||
+    !rulesEmptyEl ||
+    !rulesListEl ||
     !importForm ||
     !importCodeInput ||
     !importPlatformSelect ||
@@ -218,6 +230,7 @@ export async function initOptionsView(): Promise<void> {
 
   const renderSettings = (current: UserSettings): void => {
     enabledInput.checked = current.enabled;
+    autoDetectInput.checked = current.autoDetectEnabled;
 
     for (const r of modeRadios) {
       r.checked = r.value === current.activationMode;
@@ -235,6 +248,7 @@ export async function initOptionsView(): Promise<void> {
 
     peekDurationInput.value = String(current.peekDurationMs);
     peekDurationVal.textContent = formatDurationSeconds(current.peekDurationMs);
+    peekHoveredBoardInput.checked = current.peekHoveredBoardOnly;
 
     hoverPeekInput.checked = current.hoverPeekEnabled;
     hoverDelayInput.value = String(current.hoverPeekDelayMs);
@@ -244,6 +258,94 @@ export async function initOptionsView(): Promise<void> {
     guessEvalInput.checked = current.guessEvalEnabled;
     streamerModeInput.checked = current.streamerMode;
     ytProgressInput.checked = current.hideYoutubeProgressBar;
+    renderChannelRules(current);
+  };
+
+  const renderChannelRules = (current: UserSettings): void => {
+    const entries = Object.entries(current.channelRules)
+      .map(([rawKey, rule]) => {
+        const parsed = parseChannelRuleKey(rawKey);
+        return parsed ? { ...parsed, rule } : null;
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .reverse();
+
+    rulesCountEl.textContent = `${entries.length} ${entries.length === 1 ? "rule" : "rules"}`;
+    rulesEmptyEl.hidden = entries.length > 0;
+    rulesListEl.textContent = "";
+
+    for (const entry of entries) {
+      const li = document.createElement("li");
+      li.className = "kb-preset-item";
+
+      const info = document.createElement("div");
+      info.className = "kb-preset-info";
+
+      const top = document.createElement("div");
+      top.className = "kb-preset-top";
+
+      const platformPill = document.createElement("span");
+      platformPill.className =
+        entry.platform === "twitch"
+          ? "kb-platform-pill kb-platform-pill--twitch"
+          : "kb-platform-pill";
+      platformPill.textContent = entry.platform === "twitch" ? "Twitch" : "YouTube";
+
+      const idEl = document.createElement("span");
+      idEl.className = "kb-preset-id";
+      idEl.textContent = entry.channelId;
+
+      const rulePill = document.createElement("span");
+      rulePill.className =
+        entry.rule === "allow"
+          ? "kb-rule-pill kb-rule-pill--allow"
+          : "kb-rule-pill kb-rule-pill--block";
+      rulePill.textContent = entry.rule === "allow" ? "Always" : "Ignore";
+
+      top.append(platformPill, idEl, rulePill);
+      info.appendChild(top);
+
+      const actions = document.createElement("div");
+      actions.className = "kb-preset-actions";
+
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "kb-btn kb-btn--secondary";
+      const nextRule = entry.rule === "allow" ? "block" : "allow";
+      toggleBtn.textContent = nextRule === "allow" ? "Set Always" : "Set Ignore";
+      toggleBtn.setAttribute(
+        "aria-label",
+        `Switch ${entry.channelId} rule to ${nextRule === "allow" ? "Always" : "Ignore"}`,
+      );
+      toggleBtn.addEventListener("click", () => {
+        const nextRules = updateChannelRules(
+          settings.channelRules,
+          entry.platform,
+          entry.channelId,
+          nextRule,
+        );
+        void persistPatch({ channelRules: nextRules });
+      });
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "kb-btn kb-btn--danger";
+      removeBtn.textContent = "Remove";
+      removeBtn.setAttribute("aria-label", `Remove channel rule for ${entry.channelId}`);
+      removeBtn.addEventListener("click", () => {
+        const nextRules = updateChannelRules(
+          settings.channelRules,
+          entry.platform,
+          entry.channelId,
+          null,
+        );
+        void persistPatch({ channelRules: nextRules });
+      });
+
+      actions.append(toggleBtn, removeBtn);
+      li.append(info, actions);
+      rulesListEl.appendChild(li);
+    }
   };
 
   const persistPatch = async (patch: Partial<UserSettings>): Promise<void> => {
@@ -405,6 +507,10 @@ export async function initOptionsView(): Promise<void> {
     void persistPatch({ enabled: enabledInput.checked });
   });
 
+  autoDetectInput.addEventListener("change", () => {
+    void persistPatch({ autoDetectEnabled: autoDetectInput.checked });
+  });
+
   for (const r of modeRadios) {
     r.addEventListener("change", () => {
       if (!r.checked) return;
@@ -424,6 +530,10 @@ export async function initOptionsView(): Promise<void> {
   });
   peekDurationInput.addEventListener("change", () => {
     void persistPatch({ peekDurationMs: Number(peekDurationInput.value) });
+  });
+
+  peekHoveredBoardInput.addEventListener("change", () => {
+    void persistPatch({ peekHoveredBoardOnly: peekHoveredBoardInput.checked });
   });
 
   hoverPeekInput.addEventListener("change", () => {

@@ -26,6 +26,7 @@ export class GuessEvalPicker {
   private callbacks: GuessPickerCallbacks;
   private pickerEl: HTMLDivElement;
   private gradeRingEl: HTMLDivElement;
+  private ratingButtons: HTMLButtonElement[] = [];
   private activeMaskId: string | null = null;
   private ringTimer: number | null = null;
 
@@ -39,6 +40,7 @@ export class GuessEvalPicker {
 
     this.pickerEl = document.createElement("div");
     this.pickerEl.className = "kb-guess-picker";
+    this.pickerEl.tabIndex = -1;
     this.pickerEl.setAttribute("role", "dialog");
     this.pickerEl.setAttribute("aria-label", "Guess the evaluation");
     this.pickerEl.hidden = true;
@@ -85,6 +87,7 @@ export class GuessEvalPicker {
         event.stopPropagation();
         this.submitGuess(symbol);
       });
+      this.ratingButtons.push(btn);
       buttonsRow.appendChild(btn);
     });
 
@@ -105,16 +108,26 @@ export class GuessEvalPicker {
     return this.activeMaskId !== null;
   }
 
-  open(maskId: string, anchorRect: PixelRect | null): void {
+  open(
+    maskId: string,
+    anchorRect: PixelRect | null,
+    options?: { anchorPoint?: { x: number; y: number } | null },
+  ): void {
     this.activeMaskId = maskId;
     this.pickerEl.hidden = false;
-    this.positionBeside(anchorRect);
+    const pt = options?.anchorPoint ?? null;
+    if (pt && this.positionNearCursor(pt)) {
+      // Anchored cleanly near cursor inside player bounds.
+    } else {
+      this.positionBeside(anchorRect);
+    }
 
     window.addEventListener("keydown", this.handleKeyDown, { capture: true });
     window.addEventListener("pointerdown", this.handleOutsidePointerDown, { capture: true });
 
-    const firstBtn = this.pickerEl.querySelector<HTMLButtonElement>(".kb-guess-btn");
-    firstBtn?.focus({ preventScroll: true });
+    // Focus the picker container itself so all 5 buttons stay visually neutral on open
+    // while 1-5, ArrowLeft/ArrowRight, Tab, and Esc remain immediately usable.
+    this.pickerEl.focus({ preventScroll: true });
   }
 
   close(): void {
@@ -171,6 +184,49 @@ export class GuessEvalPicker {
     this.callbacks.onPick(maskId, symbol);
   }
 
+  private positionNearCursor(point: { x: number; y: number }): boolean {
+    const hostRect = this.container.getBoundingClientRect();
+    const hostW = hostRect.width || 640;
+    const hostH = hostRect.height || 360;
+    if (
+      !Number.isFinite(point.x) ||
+      !Number.isFinite(point.y) ||
+      point.x < 0 ||
+      point.y < 0 ||
+      point.x > hostW ||
+      point.y > hostH
+    ) {
+      return false;
+    }
+
+    const pickerW = this.pickerEl.offsetWidth || 212;
+    const pickerH = this.pickerEl.offsetHeight || 74;
+    const margin = 10;
+    const bottomClearance = Math.min(68, Math.max(margin, hostH - pickerH - margin));
+    const offset = 14;
+
+    const maxLeft = Math.max(margin, hostW - pickerW - margin);
+    const maxTop = Math.max(margin, hostH - pickerH - bottomClearance);
+
+    // Offset slightly right/below the cursor so it does not sit directly under the pointer;
+    // flip left or above when approaching the player edges or bottom controls.
+    let left = point.x + offset;
+    if (left > maxLeft) {
+      left = point.x - pickerW - offset;
+    }
+    left = Math.max(margin, Math.min(maxLeft, left));
+
+    let top = point.y + offset;
+    if (top > maxTop) {
+      top = point.y - pickerH - offset;
+    }
+    top = Math.max(margin, Math.min(maxTop, top));
+
+    this.pickerEl.style.left = `${Math.round(left)}px`;
+    this.pickerEl.style.top = `${Math.round(top)}px`;
+    return true;
+  }
+
   private positionBeside(anchor: PixelRect | null): void {
     const hostRect = this.container.getBoundingClientRect();
     const hostW = hostRect.width || 640;
@@ -210,6 +266,26 @@ export class GuessEvalPicker {
     }
 
     if (shouldIgnoreKeyboardEvent(event)) return;
+
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      if (this.ratingButtons.length > 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        const root = this.pickerEl.getRootNode();
+        const activeEl =
+          root instanceof ShadowRoot ? root.activeElement : document.activeElement;
+        const currentIdx = this.ratingButtons.indexOf(activeEl as HTMLButtonElement);
+        const len = this.ratingButtons.length;
+        const nextIdx =
+          currentIdx === -1
+            ? event.key === "ArrowRight"
+              ? 0
+              : len - 1
+            : (currentIdx + (event.key === "ArrowRight" ? 1 : -1) + len) % len;
+        this.ratingButtons[nextIdx]?.focus({ preventScroll: true });
+      }
+      return;
+    }
 
     const digit = Number(event.key);
     if (Number.isInteger(digit) && digit >= 1 && digit <= 5) {

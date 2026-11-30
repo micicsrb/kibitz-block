@@ -687,3 +687,104 @@ export function classifyVerticalBarProfile(
 
   return none;
 }
+
+const SCENE_GRID_COLS = 8;
+const SCENE_GRID_ROWS = 6;
+
+/**
+ * Extract a compact 48-sample (8x6) luminance signature across a FrameBuffer (~0.01 ms)
+ * to detect major scene changes (camera cuts, intro transitions) and wake throttled CV scans.
+ */
+export function computeSceneSignature(frame: FrameBuffer): Uint8Array {
+  const sig = new Uint8Array(SCENE_GRID_COLS * SCENE_GRID_ROWS);
+  if (frame.width < 1 || frame.height < 1 || frame.data.length < frame.width * frame.height * 4) {
+    return sig;
+  }
+
+  let k = 0;
+  for (let gy = 0; gy < SCENE_GRID_ROWS; gy++) {
+    const y = Math.min(frame.height - 1, Math.floor(((gy + 0.5) / SCENE_GRID_ROWS) * frame.height));
+    const rowOff = y * frame.width;
+    for (let gx = 0; gx < SCENE_GRID_COLS; gx++) {
+      const x = Math.min(frame.width - 1, Math.floor(((gx + 0.5) / SCENE_GRID_COLS) * frame.width));
+      const p = (rowOff + x) << 2;
+      const r = frame.data[p]!;
+      const g = frame.data[p + 1]!;
+      const b = frame.data[p + 2]!;
+      sig[k++] = (77 * r + 150 * g + 29 * b) >> 8;
+    }
+  }
+  return sig;
+}
+
+/**
+ * Mean absolute luminance difference in [0, 255] between two scene signatures.
+ */
+export function computeSceneDelta(a: Uint8Array | null, b: Uint8Array | null): number {
+  if (!a || !b || a.length === 0 || a.length !== b.length) return 255;
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) {
+    const diff = a[i]! - b[i]!;
+    sum += diff < 0 ? -diff : diff;
+  }
+  return sum / a.length;
+}
+
+/**
+ * Analyze luminance change between two 8x6 scene signatures while ignoring grid cells
+ * that fall inside already-locked eval mask rects (so eval bar swings do not masquerade
+ * as external scene changes, while a newly appearing 2nd/3rd board triggers discovery).
+ */
+export function analyzeSceneChangeOutsideRects(
+  a: Uint8Array | null,
+  b: Uint8Array | null,
+  excludeRects: readonly { x: number; y: number; w: number; h: number }[] = [],
+  cellDeltaThreshold = 30,
+): { meanDelta: number; changedCells: number; sampledCells: number } {
+  if (!a || !b || a.length === 0 || a.length !== b.length) {
+    return { meanDelta: 255, changedCells: SCENE_GRID_COLS * SCENE_GRID_ROWS, sampledCells: 0 };
+  }
+
+  let sum = 0;
+  let changedCells = 0;
+  let sampledCells = 0;
+
+  let k = 0;
+  for (let gy = 0; gy < SCENE_GRID_ROWS; gy++) {
+    const cy = (gy + 0.5) / SCENE_GRID_ROWS;
+    for (let gx = 0; gx < SCENE_GRID_COLS; gx++) {
+      const cx = (gx + 0.5) / SCENE_GRID_COLS;
+      const idx = k++;
+
+      let insideExcluded = false;
+      for (const r of excludeRects) {
+        if (
+          cx >= r.x - 0.015 &&
+          cx <= r.x + r.w + 0.015 &&
+          cy >= r.y - 0.015 &&
+          cy <= r.y + r.h + 0.015
+        ) {
+          insideExcluded = true;
+          break;
+        }
+      }
+      if (insideExcluded) continue;
+
+      const diff = Math.abs(a[idx]! - b[idx]!);
+      sum += diff;
+      sampledCells += 1;
+      if (diff >= cellDeltaThreshold) {
+        changedCells += 1;
+      }
+    }
+  }
+
+  if (sampledCells === 0) {
+    return { meanDelta: 0, changedCells: 0, sampledCells: 0 };
+  }
+  return {
+    meanDelta: sum / sampledCells,
+    changedCells,
+    sampledCells,
+  };
+}

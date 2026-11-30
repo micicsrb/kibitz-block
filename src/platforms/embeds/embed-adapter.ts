@@ -9,6 +9,7 @@
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  */
 
+import { canonicalizeTwitchChannelId } from "../../core/presets/schema.js";
 import type { PlatformId } from "../../core/types.js";
 import type { ChannelInfo, PageMetadata, PlatformAdapter } from "../adapter.js";
 
@@ -97,10 +98,33 @@ export class EmbedAdapter implements PlatformAdapter {
   }
 
   getPageMetadata(_expectedVideoId: string | null): PageMetadata {
-    const rawTitle = document.title?.trim() || null;
+    let title: string | null = null;
+    if (this.platform === "youtube") {
+      const linkTitle = document.querySelector(".ytp-title-link")?.textContent?.trim();
+      if (linkTitle && linkTitle.length > 0) {
+        title = linkTitle;
+      }
+    }
+    if (!title) {
+      const rawTitle = document.title
+        ?.replace(/\s*-\s*(YouTube|Twitch)\s*$/i, "")
+        .trim();
+      if (rawTitle && rawTitle.length > 0 && rawTitle.toLowerCase() !== "youtube" && rawTitle.toLowerCase() !== "twitch") {
+        title = rawTitle;
+      }
+    }
+
+    let embedChannelHint: string | null = null;
+    if (this.platform === "twitch") {
+      const url = new URL(window.location.href);
+      const rawChannel = url.searchParams.get("channel");
+      embedChannelHint = rawChannel ? canonicalizeTwitchChannelId(rawChannel) : null;
+    }
+
     return {
-      title: rawTitle,
+      title,
       twitchCategory: null,
+      embedChannelHint,
     };
   }
 

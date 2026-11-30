@@ -1,9 +1,10 @@
 /**
- * Peek controller: input-safe remappable hold-hotkey peek, timed click/graded peek,
- * opt-in hover-to-peek with dwell delay, and Guess-the-Eval hotkey interception.
+ * Peek controller: input-safe remappable hold-hotkey peek (scoped to resolved mask IDs),
+ * timed click/graded peek, opt-in hover-to-peek with dwell delay, and Guess-the-Eval interception.
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  */
 
+import type { HotkeyPeekAction } from "../../core/geometry/board-proximity.js";
 import { createHoldHotkeyListener } from "../../platforms/dom/input-guard.js";
 
 export interface PeekControllerOptions {
@@ -12,15 +13,16 @@ export interface PeekControllerOptions {
   getHoverPeekEnabled: () => boolean;
   getHoverPeekDelayMs: () => number;
   isEligible: () => boolean;
-  /** Optional hook: return true to open Guess-the-Eval instead of immediate hold-unmask. */
-  shouldInterceptHotkeyForGuess?: () => boolean;
-  onGuessHotkey?: () => void;
-  onPeekStateChange: (peeking: ReadonlySet<string> | "all") => void;
+  /** Resolve which mask(s) the hold/press hotkey should peek or open Guess-the-Eval on. */
+  resolveHotkeyAction: () => HotkeyPeekAction;
+  /** Invoked when `resolveHotkeyAction()` returns `{ kind: "guess", maskId }`. */
+  onGuessHotkey: (maskId: string) => void;
+  onPeekStateChange: (peeking: ReadonlySet<string>) => void;
 }
 
 export class PeekController {
   private options: PeekControllerOptions;
-  private keyHeld = false;
+  private keyHeldIds: ReadonlySet<string> | null = null;
   private timedTimers = new Map<string, number>();
   private hoverDwellTimers = new Map<string, number>();
   private hoverActiveIds = new Set<string>();
@@ -32,23 +34,30 @@ export class PeekController {
       getKey: () => this.options.getPeekKey(),
       isActive: () => this.options.isEligible(),
       onHoldStart: () => {
-        if (this.options.shouldInterceptHotkeyForGuess?.()) {
-          this.options.onGuessHotkey?.();
+        const action = this.options.resolveHotkeyAction();
+        if (action.kind === "guess") {
+          this.options.onGuessHotkey(action.maskId);
           return;
         }
-        this.keyHeld = true;
-        this.emit();
+        if (action.kind === "peek" && action.maskIds.length > 0) {
+          this.keyHeldIds = new Set(action.maskIds);
+          this.emit();
+        }
       },
       onHoldEnd: () => {
-        if (!this.keyHeld) return;
-        this.keyHeld = false;
+        if (this.keyHeldIds === null) return;
+        this.keyHeldIds = null;
         this.emit();
       },
     });
   }
 
   isMaskPeeking(maskId: string): boolean {
-    return this.keyHeld || this.timedTimers.has(maskId) || this.hoverActiveIds.has(maskId);
+    return (
+      (this.keyHeldIds?.has(maskId) ?? false) ||
+      this.timedTimers.has(maskId) ||
+      this.hoverActiveIds.has(maskId)
+    );
   }
 
   /**
@@ -118,7 +127,7 @@ export class PeekController {
   }
 
   reset(): void {
-    this.keyHeld = false;
+    this.keyHeldIds = null;
     for (const timerId of this.timedTimers.values()) {
       window.clearTimeout(timerId);
     }
@@ -137,11 +146,12 @@ export class PeekController {
   }
 
   private emit(): void {
-    if (this.keyHeld) {
-      this.options.onPeekStateChange("all");
-      return;
-    }
     const ids = new Set<string>(this.timedTimers.keys());
+    if (this.keyHeldIds) {
+      for (const id of this.keyHeldIds) {
+        ids.add(id);
+      }
+    }
     for (const id of this.hoverActiveIds) {
       ids.add(id);
     }

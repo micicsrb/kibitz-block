@@ -100,7 +100,11 @@ export class FrameSampler {
    * Capture a downscaled RGBA FrameBuffer directly from the intrinsic decoded video frame.
    * Returns null when the video is not decodable or canvas readback is blocked/shielded.
    */
-  captureVideoFrame(video: HTMLVideoElement, maxWidth = 640): FrameBuffer | null {
+  captureVideoFrame(
+    video: HTMLVideoElement,
+    maxWidth = 640,
+    maxHeight?: number,
+  ): FrameBuffer | null {
     if (this.status !== "ok") {
       return null;
     }
@@ -109,7 +113,12 @@ export class FrameSampler {
       return null;
     }
 
-    const scale = video.videoWidth > maxWidth ? maxWidth / video.videoWidth : 1;
+    const scaleW = video.videoWidth > maxWidth ? maxWidth / video.videoWidth : 1;
+    const scaleH =
+      maxHeight !== undefined && video.videoHeight > maxHeight
+        ? maxHeight / video.videoHeight
+        : 1;
+    const scale = Math.min(scaleW, scaleH);
     const width = Math.max(1, Math.round(video.videoWidth * scale));
     const height = Math.max(1, Math.round(video.videoHeight * scale));
 

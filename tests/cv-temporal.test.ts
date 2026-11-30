@@ -61,27 +61,27 @@ describe("TemporalEvalTracker", () => {
     expect(tracker.update([bar]).activeBars).toHaveLength(1);
   });
 
-  it("freezes minor 1-2 px jitter inside deadband and smoothly tracks larger drift", () => {
+  it("freezes minor 1 px jitter inside deadband and snaps immediately in 1 tick on larger shifts", () => {
     const tracker = new TemporalEvalTracker({
       lockTicks: 2,
-      jitterDeadbandNorm: 0.003,
-      smoothingAlpha: 0.25,
+      jitterDeadbandNorm: 0.0015,
     });
     const base = makeDet(0.25, 0.1, 0.02, 0.75);
-    tracker.update([base]);
+    // Initial lock-in snaps immediately to the latest verified rect (no multi-tick blend).
+    tracker.update([makeDet(0.244, 0.1, 0.02, 0.75)]);
     const locked = tracker.update([base]);
     expect(locked.activeBars).toHaveLength(1);
+    expect(locked.activeBars[0]!.rect).toEqual(base.rect);
 
-    // 1 px jitter (~0.0021 at 480px width) stays completely frozen.
-    const jittered = makeDet(0.252, 0.101, 0.02, 0.75);
+    // Minor quantization flicker (<= 0.0015) stays completely frozen.
+    const jittered = makeDet(0.2512, 0.101, 0.02, 0.75);
     const afterJitter = tracker.update([jittered]);
     expect(afterJitter.activeBars[0]!.rect).toEqual(base.rect);
 
-    // Larger drift (0.006) blends smoothly with alpha=0.25 rather than jumping abruptly.
-    const drifted = makeDet(0.256, 0.1, 0.02, 0.75);
-    const afterDrift = tracker.update([drifted]);
-    expect(afterDrift.activeBars[0]!.rect.x).toBeGreaterThan(0.25);
-    expect(afterDrift.activeBars[0]!.rect.x).toBeLessThan(0.256);
+    // Real shift beyond deadband (> 0.0018) snaps immediately in 1 tick (zero slow EMA crawling).
+    const shifted = makeDet(0.256, 0.1025, 0.021, 0.75);
+    const afterShift = tracker.update([shifted]);
+    expect(afterShift.activeBars[0]!.rect).toEqual(shifted.rect);
   });
 
   it("debounces camera cuts over hideAfterMissedTicks and fast re-locks when returning", () => {
@@ -169,5 +169,26 @@ describe("TemporalEvalTracker", () => {
     expect(afterReset.phase).toBe("searching");
     expect(afterReset.activeBars).toHaveLength(0);
     expect(afterReset.tick).toBe(0);
+  });
+
+  it("supports immediateLock for trusted verified ROIs and immediateHide on discontinuous seeks", () => {
+    const tracker = new TemporalEvalTracker({ lockTicks: 3, hideAfterMissedTicks: 3, relockTicks: 1 });
+    const bar = makeDet(0.0326, 0.1145, 0.0233, 0.7445, "right");
+
+    // Fast-path cached/bundled ROI locks immediately in 1 tick.
+    const locked = tracker.update([bar], { immediateLock: true });
+    expect(locked.phase).toBe("locked");
+    expect(locked.activeBars).toHaveLength(1);
+    expect(tracker.getTrackedCandidates()).toHaveLength(1);
+
+    // Seeking away hides immediately while keeping bar remembered for fast 1-tick re-lock.
+    const seekHidden = tracker.update([], { immediateHide: true });
+    expect(seekHidden.phase).toBe("hidden");
+    expect(seekHidden.activeBars).toHaveLength(0);
+    expect(seekHidden.hiddenCount).toBe(1);
+
+    const seekBack = tracker.update([bar]);
+    expect(seekBack.phase).toBe("locked");
+    expect(seekBack.activeBars).toHaveLength(1);
   });
 });

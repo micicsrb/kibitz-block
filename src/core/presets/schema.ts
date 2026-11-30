@@ -6,7 +6,10 @@
 import { clamp, normalizeRect, round4 } from "../geometry/content-rect.js";
 import type {
   ActivationMode,
+  CachedChannelRois,
+  CachedRoiEntry,
   ChannelPreset,
+  ChannelRule,
   LayoutVariant,
   MaskDefinition,
   MaskFillStyle,
@@ -28,16 +31,21 @@ export const DEFAULT_USER_SETTINGS: Readonly<UserSettings> = {
   schemaVersion: SCHEMA_VERSION,
   enabled: true,
   activationMode: "smart_auto",
+  autoDetectEnabled: true,
   defaultMaskStyle: "sampled",
   defaultSolidVariant: "slate",
   peekKey: "e",
   peekDurationMs: 3000,
+  peekHoveredBoardOnly: true,
   hoverPeekEnabled: false,
   hoverPeekDelayMs: 300,
   guessEvalEnabled: false,
   streamerMode: false,
   hideYoutubeProgressBar: false,
+  channelRules: {},
 };
+
+export const MAX_CHANNEL_RULES = 100;
 
 const VALID_PLATFORMS = new Set<PlatformId>(["youtube", "twitch"]);
 const VALID_ROLES = new Set<MaskRole>(["eval", "lines", "custom"]);
@@ -145,6 +153,17 @@ export function normalizeMaskDefinition(
     if (trimmed.length > 0) {
       normalized.label = trimmed.slice(0, 48);
     }
+  }
+
+  if (role === "eval") {
+    if (input.verificationMode === "verified" || input.verificationMode === "static") {
+      normalized.verificationMode = input.verificationMode;
+    }
+    if (input.boardSide === "left" || input.boardSide === "right") {
+      normalized.boardSide = input.boardSide;
+    }
+  } else if (input.verificationMode === "static") {
+    normalized.verificationMode = "static";
   }
 
   return normalized;
@@ -415,10 +434,196 @@ export function normalizeRecordedPeekKey(rawKey: string): string | null {
 }
 
 /**
+ * Build canonical persistent channel rule key (`<platform>:<canonicalChannelId>`).
+ */
+export function createChannelRuleKey(platform: PlatformId, channelId: string): string | null {
+  if (!VALID_PLATFORMS.has(platform)) return null;
+  const canonical = canonicalizeChannelId(platform, channelId);
+  if (!canonical) return null;
+  return `${platform}:${canonical}`;
+}
+
+/**
+ * Parse a `<platform>:<channelId>` rule key into canonical platform + channelId.
+ */
+export function parseChannelRuleKey(
+  rawKey: string,
+): { platform: PlatformId; channelId: string; key: string } | null {
+  if (typeof rawKey !== "string") return null;
+  const sep = rawKey.indexOf(":");
+  if (sep <= 0) return null;
+  const rawPlatform = rawKey.slice(0, sep).trim().toLowerCase();
+  if (!VALID_PLATFORMS.has(rawPlatform as PlatformId)) return null;
+  const platform = rawPlatform as PlatformId;
+  const canonical = canonicalizeChannelId(platform, rawKey.slice(sep + 1));
+  if (!canonical) return null;
+  return {
+    platform,
+    channelId: canonical,
+    key: `${platform}:${canonical}`,
+  };
+}
+
+/**
+ * Validate, canonicalize, and cap a channelRules map (keeps most recently inserted entries
+ * up to MAX_CHANNEL_RULES so settings:v1 stays well within Chromium's 8 KB sync item quota).
+ */
+export function normalizeChannelRules(
+  input: unknown,
+  maxRules = MAX_CHANNEL_RULES,
+): Record<string, ChannelRule> {
+  if (!isRecord(input)) return {};
+
+  const entries: Array<[string, ChannelRule]> = [];
+  const seen = new Map<string, number>();
+
+  for (const [rawKey, rawVal] of Object.entries(input)) {
+    if (rawVal !== "allow" && rawVal !== "block") continue;
+    const parsed = parseChannelRuleKey(rawKey);
+    if (!parsed) continue;
+    const existingIdx = seen.get(parsed.key);
+    if (existingIdx !== undefined) {
+      entries[existingIdx] = [parsed.key, rawVal];
+    } else {
+      seen.set(parsed.key, entries.length);
+      entries.push([parsed.key, rawVal]);
+    }
+  }
+
+  const limit = Math.max(1, Math.floor(maxRules));
+  const bounded = entries.length > limit ? entries.slice(entries.length - limit) : entries;
+  const result: Record<string, ChannelRule> = {};
+  for (const [key, rule] of bounded) {
+    result[key] = rule;
+  }
+  return result;
+}
+
+/**
+ * Look up the persistent channel rule ("allow" | "block" | null) for a platform + channelId.
+ */
+export function getChannelRule(
+  rules: Readonly<Record<string, ChannelRule>> | undefined,
+  platform: PlatformId,
+  channelId: string | null | undefined,
+): ChannelRule | null {
+  if (!rules || !channelId) return null;
+  const key = createChannelRuleKey(platform, channelId);
+  if (!key) return null;
+  const value = rules[key];
+  return value === "allow" || value === "block" ? value : null;
+}
+
+/**
+ * Return a new channelRules record with a channel's rule set ("allow" | "block") or cleared (null).
+ */
+export function updateChannelRules(
+  existing: Readonly<Record<string, ChannelRule>> | undefined,
+  platform: PlatformId,
+  channelId: string,
+  rule: ChannelRule | null,
+  maxRules = MAX_CHANNEL_RULES,
+): Record<string, ChannelRule> {
+  const normalized = normalizeChannelRules(existing, maxRules);
+  const key = createChannelRuleKey(platform, channelId);
+  if (!key) return normalized;
+
+  const next: Record<string, ChannelRule> = {};
+  for (const [k, v] of Object.entries(normalized)) {
+    if (k !== key) {
+      next[k] = v;
+    }
+  }
+  if (rule === "allow" || rule === "block") {
+    next[key] = rule;
+  }
+  return normalizeChannelRules(next, maxRules);
+}
+
+/**
  * Build the quota-safe per-channel sync storage key (`preset:v1:<platform>:<channelId>`).
  */
 export function createChannelPresetKey(platform: PlatformId, channelId: string): string {
   return `preset:v1:${platform}:${channelId}`;
+}
+
+/**
+ * Build the per-channel local ROI cache key (`cache:v1:<platform>:<channelId>`).
+ */
+export function createCachedRoiKey(platform: PlatformId, channelId: string): string {
+  return `cache:v1:${platform}:${channelId}`;
+}
+
+export const MAX_ROIS_PER_CACHED_CHANNEL = 6;
+
+/**
+ * Validate and normalize a CachedChannelRois record stored in storage.local.
+ */
+export function normalizeCachedChannelRois(input: unknown): CachedChannelRois | null {
+  if (!isRecord(input)) return null;
+  if (input.schemaVersion !== SCHEMA_VERSION) return null;
+  if (typeof input.platform !== "string" || !VALID_PLATFORMS.has(input.platform as PlatformId)) {
+    return null;
+  }
+  const platform = input.platform as PlatformId;
+  if (typeof input.channelId !== "string") return null;
+  const channelId = canonicalizeChannelId(platform, input.channelId);
+  if (!channelId) return null;
+
+  if (!Array.isArray(input.rois) || input.rois.length === 0) return null;
+
+  const rois: CachedRoiEntry[] = [];
+  for (const item of input.rois) {
+    if (!isRecord(item) || !isRecord(item.rect)) continue;
+    const rect = normalizeRect({
+      x: Number(item.rect.x),
+      y: Number(item.rect.y),
+      w: Number(item.rect.w),
+      h: Number(item.rect.h),
+    });
+    if (!rect) continue;
+    if (item.boardSide !== "left" && item.boardSide !== "right") continue;
+
+    const lastVerifiedAt =
+      typeof item.lastVerifiedAt === "number" &&
+      Number.isFinite(item.lastVerifiedAt) &&
+      item.lastVerifiedAt > 0
+        ? Math.floor(item.lastVerifiedAt)
+        : Date.now();
+
+    const entry: CachedRoiEntry = {
+      rect,
+      boardSide: item.boardSide,
+      lastVerifiedAt,
+    };
+    if (
+      typeof item.aspectRatio === "number" &&
+      Number.isFinite(item.aspectRatio) &&
+      item.aspectRatio >= 0.2 &&
+      item.aspectRatio <= 5
+    ) {
+      entry.aspectRatio = round4(item.aspectRatio);
+    }
+    rois.push(entry);
+    if (rois.length >= MAX_ROIS_PER_CACHED_CHANNEL) break;
+  }
+
+  if (rois.length === 0) return null;
+
+  const lastAccessedAt =
+    typeof input.lastAccessedAt === "number" &&
+    Number.isFinite(input.lastAccessedAt) &&
+    input.lastAccessedAt > 0
+      ? Math.floor(input.lastAccessedAt)
+      : Date.now();
+
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    platform,
+    channelId,
+    rois,
+    lastAccessedAt,
+  };
 }
 
 /**
@@ -483,7 +688,7 @@ export function normalizeChannelPreset(input: unknown): ChannelPreset | null {
  */
 export function normalizeUserSettings(input: unknown): UserSettings {
   if (!isRecord(input)) {
-    return { ...DEFAULT_USER_SETTINGS };
+    return { ...DEFAULT_USER_SETTINGS, channelRules: {} };
   }
 
   const activationMode: ActivationMode =
@@ -524,10 +729,18 @@ export function normalizeUserSettings(input: unknown): UserSettings {
     schemaVersion: SCHEMA_VERSION,
     enabled: typeof input.enabled === "boolean" ? input.enabled : DEFAULT_USER_SETTINGS.enabled,
     activationMode,
+    autoDetectEnabled:
+      typeof input.autoDetectEnabled === "boolean"
+        ? input.autoDetectEnabled
+        : DEFAULT_USER_SETTINGS.autoDetectEnabled,
     defaultMaskStyle,
     defaultSolidVariant,
     peekKey,
     peekDurationMs,
+    peekHoveredBoardOnly:
+      typeof input.peekHoveredBoardOnly === "boolean"
+        ? input.peekHoveredBoardOnly
+        : DEFAULT_USER_SETTINGS.peekHoveredBoardOnly,
     hoverPeekEnabled:
       typeof input.hoverPeekEnabled === "boolean"
         ? input.hoverPeekEnabled
@@ -545,6 +758,7 @@ export function normalizeUserSettings(input: unknown): UserSettings {
       typeof input.hideYoutubeProgressBar === "boolean"
         ? input.hideYoutubeProgressBar
         : DEFAULT_USER_SETTINGS.hideYoutubeProgressBar,
+    channelRules: normalizeChannelRules(input.channelRules),
   };
 }
 
@@ -560,6 +774,8 @@ export function createMaskDefinition(
     style?: MaskFillStyle;
     solidVariant?: SolidColorVariant;
     label?: string;
+    verificationMode?: "verified" | "static";
+    boardSide?: "left" | "right";
   },
 ): MaskDefinition | null {
   const normalizedRect = normalizeRect(rect);
@@ -582,6 +798,16 @@ export function createMaskDefinition(
       mask.label = trimmed.slice(0, 48);
     }
   }
+  if (role === "eval") {
+    if (options?.verificationMode === "verified" || options?.verificationMode === "static") {
+      mask.verificationMode = options.verificationMode;
+    }
+    if (options?.boardSide === "left" || options?.boardSide === "right") {
+      mask.boardSide = options.boardSide;
+    }
+  } else if (options?.verificationMode === "static") {
+    mask.verificationMode = "static";
+  }
   return mask;
 }
 
@@ -598,6 +824,8 @@ export function updateMaskDefinition(
     solidVariant?: SolidColorVariant;
     rect?: NormalizedRect;
     label?: string;
+    verificationMode?: "verified" | "static";
+    boardSide?: "left" | "right" | null;
   },
   defaultSolidVariant: SolidColorVariant = "slate",
 ): MaskDefinition | null {
@@ -626,6 +854,19 @@ export function updateMaskDefinition(
   const nextLabel = patch.label !== undefined ? patch.label.trim() : existing.label;
   if (nextLabel && nextLabel.length > 0) {
     updated.label = nextLabel.slice(0, 48);
+  }
+
+  if (nextRole === "eval") {
+    const nextVerification = patch.verificationMode ?? existing.verificationMode;
+    if (nextVerification === "verified" || nextVerification === "static") {
+      updated.verificationMode = nextVerification;
+    }
+    const nextBoardSide = patch.boardSide === null ? undefined : (patch.boardSide ?? existing.boardSide);
+    if (nextBoardSide === "left" || nextBoardSide === "right") {
+      updated.boardSide = nextBoardSide;
+    }
+  } else if (patch.verificationMode === "static") {
+    updated.verificationMode = "static";
   }
 
   return updated;

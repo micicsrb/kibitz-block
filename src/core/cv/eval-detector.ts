@@ -11,8 +11,19 @@ import {
   projectNormalizedRectToFrameRect,
   round4,
 } from "../geometry/content-rect.js";
-import { DEFAULT_MINOR_BLEED_NORM, DEFAULT_OUTER_BLEED_NORM } from "../sampling/snap-expand.js";
+import { DEFAULT_MINOR_BLEED_NORM } from "../sampling/snap-expand.js";
 import type { FrameBuffer, NormalizedRect } from "../types.js";
+
+/** Default outer (non-board) horizontal bleed (~2.1 px at 1080p) covering 480p quantization & halos. */
+const DEFAULT_CV_OUTER_BLEED_NORM = 0.0011;
+/** Max board-facing gap pad (~1.7 px at 1080p), stopping strictly at boardEdgeExact on gapped layouts. */
+const DEFAULT_CV_BOARD_GAP_BLEED_NORM = 0.0009;
+/** Flush / near-flush seam overlap (~1.7 px at 1080p) eliminating YUV 4:2:0 chroma bleed without touching rank digits. */
+const DEFAULT_CV_FLUSH_SEAM_OVERLAP_NORM = 0.0009;
+/** Max normalized gap between bar edge and boardEdgeExact treated as flush / near-flush. */
+const FLUSH_SEAM_MAX_GAP_NORM = 0.0025;
+/** Minimal bounded vertical cap bleed (~1.3 px at 1080p) when bar walls continue cleanly at the cap. */
+const DEFAULT_CV_CAP_BLEED_NORM = 0.0012;
 import {
   type AdjacentBoardMatch,
   type BarPixelSpan,
@@ -22,11 +33,13 @@ import {
 import {
   classifyVerticalBarProfile,
   computeHorizontalFlatRunWidths,
+  computeHorizontalWallContrast,
   computeSharpVerticalStep,
   computeVerticalWallContrast,
   extractGrayFrame,
   type GrayFrame,
   medianFilter1D5,
+  rgbMaxDiffAt,
   rgbMaxDiffByIndex,
   type VerticalBarPhotometry,
 } from "./features.js";
@@ -104,20 +117,12 @@ interface RawCandidate {
   rightExact: number;
   topExact: number;
   bottomExact: number;
+  topCapClean: boolean;
+  bottomCapClean: boolean;
   photo: VerticalBarPhotometry;
   board: AdjacentBoardMatch;
   confidence: number;
   rankScore: number;
-}
-
-function floor4(value: number): number {
-  const floored = Math.floor(value * 10_000 + 1e-9) / 10_000;
-  return floored === 0 ? 0 : floored;
-}
-
-function ceil4(value: number): number {
-  const ceiled = Math.ceil(value * 10_000 - 1e-9) / 10_000;
-  return ceiled === 0 ? 0 : ceiled;
 }
 
 /**
@@ -170,7 +175,11 @@ function computePixelBoxIou(
 
 /**
  * Convert half-open sub-pixel bar bounds `[leftExact, rightExact) x [topExact, bottomExact)`
- * to a 4-decimal NormalizedRect using asymmetric, board-aware, zero-board-bleed padding.
+ * to a 4-decimal NormalizedRect using asymmetric, board-aware, zero-board-encroachment padding:
+ * - Outer horizontal edge receives `outerBleedNorm` (~0.0015) to cover 480p quantization & halos.
+ * - Board-facing horizontal edge pads across any positive gap up to `min(gap, boardGapBleedNorm)`,
+ *   stopping strictly at `boardEdgeExact` so board squares are never touched.
+ * - Top/bottom caps receive `capBleedNorm` (~0.0012) when cap walls continue cleanly, else `minorBleedNorm`.
  */
 function finalizeBarRect(
   frameWidth: number,
@@ -180,23 +189,68 @@ function finalizeBarRect(
   rightExact: number,
   bottomExact: number,
   boardSide: BoardSide,
+  boardEdgeExact: number,
   outerBleedNorm: number,
   minorBleedNorm: number,
+  topCapClean: boolean,
+  bottomCapClean: boolean,
 ): NormalizedRect | null {
-  const leftIsBoard = boardSide === "left";
-  const rightIsBoard = boardSide === "right";
+  const boardEdgeNorm = clamp(boardEdgeExact / frameWidth, 0, 1);
+  const rawBarW = Math.max(0.002, (rightExact - leftExact) / frameWidth);
+  // Keep bleed proportional on ultra-thin mini bars while delivering ~2 px coverage on main bars.
+  const effectiveOuterBleed =
+    outerBleedNorm > 0
+      ? Math.min(outerBleedNorm, Math.max(0.0006, rawBarW * 0.055))
+      : 0;
+  const boardGapBleedNorm =
+    outerBleedNorm > 0
+      ? Math.min(DEFAULT_CV_BOARD_GAP_BLEED_NORM, effectiveOuterBleed)
+      : 0;
+  const flushSeamOverlapNorm =
+    outerBleedNorm > 0 ? Math.min(DEFAULT_CV_FLUSH_SEAM_OVERLAP_NORM, outerBleedNorm) : 0;
 
-  const leftBleed = leftIsBoard ? 0 : outerBleedNorm;
-  const rightBleed = rightIsBoard ? 0 : outerBleedNorm;
+  let rawX1: number;
+  let rawX2: number;
 
-  const rawX1 = clamp(leftExact / frameWidth - leftBleed, 0, 1);
-  const rawX2 = clamp(rightExact / frameWidth + rightBleed, 0, 1);
-  const rawY1 = clamp(topExact / frameHeight - minorBleedNorm, 0, 1);
-  const rawY2 = clamp(bottomExact / frameHeight + minorBleedNorm, 0, 1);
+  if (boardSide === "right") {
+    rawX1 = clamp(leftExact / frameWidth - effectiveOuterBleed, 0, 1);
+    const barRightNorm = clamp(rightExact / frameWidth, 0, boardEdgeNorm);
+    const gapNorm = Math.max(0, boardEdgeNorm - barRightNorm);
+    if (gapNorm <= FLUSH_SEAM_MAX_GAP_NORM) {
+      rawX2 = clamp(
+        barRightNorm + flushSeamOverlapNorm,
+        0,
+        Math.min(1, boardEdgeNorm + flushSeamOverlapNorm),
+      );
+    } else {
+      rawX2 = clamp(barRightNorm + Math.min(gapNorm, boardGapBleedNorm), 0, boardEdgeNorm);
+    }
+  } else {
+    const barLeftNorm = clamp(leftExact / frameWidth, boardEdgeNorm, 1);
+    const gapNorm = Math.max(0, barLeftNorm - boardEdgeNorm);
+    if (gapNorm <= FLUSH_SEAM_MAX_GAP_NORM) {
+      rawX1 = clamp(
+        barLeftNorm - flushSeamOverlapNorm,
+        Math.max(0, boardEdgeNorm - flushSeamOverlapNorm),
+        1,
+      );
+    } else {
+      rawX1 = clamp(barLeftNorm - Math.min(gapNorm, boardGapBleedNorm), boardEdgeNorm, 1);
+    }
+    rawX2 = clamp(rightExact / frameWidth + effectiveOuterBleed, 0, 1);
+  }
 
-  // Strictly round board-facing edge inward so masks NEVER encroach onto flush board squares.
-  const nx1 = leftIsBoard ? ceil4(rawX1) : round4(rawX1);
-  const nx2 = rightIsBoard ? floor4(rawX2) : round4(rawX2);
+  const topBleed = topCapClean ? Math.max(minorBleedNorm, DEFAULT_CV_CAP_BLEED_NORM) : minorBleedNorm;
+  const bottomBleed = bottomCapClean
+    ? Math.max(minorBleedNorm, DEFAULT_CV_CAP_BLEED_NORM)
+    : minorBleedNorm;
+
+  const rawY1 = clamp(topExact / frameHeight - topBleed, 0, 1);
+  const rawY2 = clamp(bottomExact / frameHeight + bottomBleed, 0, 1);
+
+  // Exact seam alignment at boardEdgeExact via round4 (covers bar edge pixel cleanly without encroaching).
+  const nx1 = round4(rawX1);
+  const nx2 = round4(rawX2);
   const ny1 = round4(rawY1);
   const ny2 = round4(rawY2);
 
@@ -206,6 +260,40 @@ function finalizeBarRect(
     w: round4(nx2 - nx1),
     h: round4(ny2 - ny1),
   });
+}
+
+/**
+ * Check whether column `x` on row `y` is bounded on at least one horizontal side (left or right)
+ * within `maxDist` pixels. Allows dark eval-bar halves blending into pure-black studio backdrops
+ * to keep expanding cleanly along the adjacent chessboard edge while stopping above/below the board.
+ */
+function isOneSideBoundedAtRow(
+  gray: GrayFrame,
+  x: number,
+  y: number,
+  maxDist: number,
+  refLuma: number,
+): boolean {
+  const { width, luma, sat } = gray;
+  const rowOff = y * width;
+
+  const leftEnd = Math.max(0, x - maxDist);
+  for (let lx = x - 1; lx >= leftEnd; lx--) {
+    const idx = rowOff + lx;
+    if (Math.abs((luma[idx] ?? 0) - refLuma) >= 18 || (sat[idx] ?? 0) >= 42) {
+      return true;
+    }
+  }
+
+  const rightEnd = Math.min(width - 1, x + maxDist);
+  for (let rx = x + 1; rx <= rightEnd; rx++) {
+    const idx = rowOff + rx;
+    if (Math.abs((luma[idx] ?? 0) - refLuma) >= 18 || (sat[idx] ?? 0) >= 42) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -249,7 +337,7 @@ function proposeVerticalBarStrips(
         narrowRows += 1;
       }
     }
-    if (narrowRows < Math.floor(minHeightPx * 0.5)) {
+    if (narrowRows < Math.max(8, Math.floor(minHeightPx * 0.22))) {
       continue;
     }
 
@@ -297,6 +385,7 @@ function proposeVerticalBarStrips(
         let y0 = topSampleY;
         let badUp = 0;
         let wideUp = 0;
+        const topIsDark = topL <= 62;
         for (let yy = topSampleY - 1; yy >= 0; yy--) {
           const idx = yy * width + x;
           const lv = smoothCol[yy] ?? 0;
@@ -308,6 +397,11 @@ function proposeVerticalBarStrips(
           }
           badUp = 0;
           if ((flatRunW[idx] ?? 0) > wideLimit) {
+            if (topIsDark && isOneSideBoundedAtRow(gray, x, yy, maxWidthPx + 2, topL)) {
+              wideUp = 0;
+              y0 = yy;
+              continue;
+            }
             wideUp += 1;
             if (wideUp > maxWideBridge) break;
             continue;
@@ -320,6 +414,7 @@ function proposeVerticalBarStrips(
         let y1 = botSampleY;
         let badDn = 0;
         let wideDn = 0;
+        const botIsDark = botL <= 62;
         for (let yy = botSampleY + 1; yy < height; yy++) {
           const idx = yy * width + x;
           const lv = smoothCol[yy] ?? 0;
@@ -331,6 +426,11 @@ function proposeVerticalBarStrips(
           }
           badDn = 0;
           if ((flatRunW[idx] ?? 0) > wideLimit) {
+            if (botIsDark && isOneSideBoundedAtRow(gray, x, yy, maxWidthPx + 2, botL)) {
+              wideDn = 0;
+              y1 = yy;
+              continue;
+            }
             wideDn += 1;
             if (wideDn > maxWideBridge) break;
             continue;
@@ -586,11 +686,140 @@ function snapOuterEdgeToPeakGradient(
   return bestEdge;
 }
 
+/**
+ * Signed-monotonic sub-pixel vertical edge estimation around peak integer boundary `edgeX`.
+ * Only counts adjacent 1 px transitions that move in the SAME luminance direction as the
+ * primary wall (true bilinear/box anti-aliased ramps), ignoring opposite-sign walls across
+ * 1-2 px gaps or borders. Returns a sub-pixel coordinate in `[edgeX - 0.5, edgeX + 0.5]`.
+ */
+function estimateSubpixelVerticalEdge(
+  gray: GrayFrame,
+  edgeX: number,
+  y0: number,
+  y1: number,
+): number {
+  const { width, height, luma } = gray;
+  if (edgeX <= 1 || edgeX >= width - 1) {
+    return edgeX;
+  }
+  const sy = clamp(y0, 0, height - 1);
+  const ey = clamp(y1, sy, height - 1);
+  if (ey - sy + 1 < 6) {
+    return edgeX;
+  }
+
+  let sumPrev = 0;
+  let sumCurr = 0;
+  let sumNext = 0;
+  let validRows = 0;
+
+  for (let y = sy; y <= ey; y++) {
+    const rowOff = y * width;
+    const dCurr = (luma[rowOff + edgeX] ?? 0) - (luma[rowOff + edgeX - 1] ?? 0);
+    const absCurr = Math.abs(dCurr);
+    if (absCurr < 14) continue;
+
+    const dPrev = (luma[rowOff + edgeX - 1] ?? 0) - (luma[rowOff + edgeX - 2] ?? 0);
+    const dNext = (luma[rowOff + edgeX + 1] ?? 0) - (luma[rowOff + edgeX] ?? 0);
+
+    // Only accumulate monotonic same-sign transitions (anti-aliased edge ramp).
+    const samePrev = dPrev * dCurr > 0 ? Math.abs(dPrev) : 0;
+    const sameNext = dNext * dCurr > 0 ? Math.abs(dNext) : 0;
+
+    // Require edgeX to be the local peak on this row.
+    if (absCurr < samePrev || absCurr < sameNext) continue;
+
+    sumCurr += absCurr;
+    if (samePrev >= 8) sumPrev += samePrev;
+    if (sameNext >= 8) sumNext += sameNext;
+    validRows += 1;
+  }
+
+  if (validRows < 4 || sumCurr <= 0) {
+    return edgeX;
+  }
+
+  const denom = sumPrev + sumCurr + sumNext;
+  if (denom <= 0) {
+    return edgeX;
+  }
+
+  const offset = clamp((sumNext - sumPrev) / denom, -0.5, 0.5);
+  return edgeX + offset;
+}
+
+/**
+ * Check whether the bar's left and right walls are clean at a top/bottom cap boundary
+ * (no merged wide header across the cap and no high-contrast adjacent clock clutter).
+ */
+function capBoundaryWallsClean(
+  gray: GrayFrame,
+  x0: number,
+  x1: number,
+  insideRowY: number,
+  outsideRowY: number,
+): boolean {
+  const { width, height, luma } = gray;
+  if (insideRowY < 0 || insideRowY >= height) return false;
+
+  const hasDualWallsAtRow = (rowY: number): boolean => {
+    if (rowY < 0 || rowY >= height) return false;
+    const leftOk =
+      x0 === 0 ||
+      rgbMaxDiffAt(gray, x0 - 1, rowY, x0, rowY) >= 16 ||
+      (x0 >= 2 && rgbMaxDiffAt(gray, x0 - 2, rowY, x0, rowY) >= 18);
+    const rightOk =
+      x1 === width - 1 ||
+      rgbMaxDiffAt(gray, x1, rowY, x1 + 1, rowY) >= 16 ||
+      (x1 + 2 < width && rgbMaxDiffAt(gray, x1, rowY, x1 + 2, rowY) >= 18);
+    return leftOk && rightOk;
+  };
+
+  if (!hasDualWallsAtRow(insideRowY)) {
+    return false;
+  }
+
+  if (outsideRowY < 0 || outsideRowY >= height) {
+    return false;
+  }
+
+  // If the immediately outside row STILL has crisp dual walls aligned to [x0..x1], it is an
+  // anti-aliased cap edge row -> safe to apply bounded cap coverage.
+  if (hasDualWallsAtRow(outsideRowY)) {
+    return true;
+  }
+
+  // Otherwise, reject if outsideRowY has a merged wide header matching the cap color OR
+  // high-contrast UI/clock clutter inside [x0..x1].
+  const outOff = outsideRowY * width;
+  const inOff = insideRowY * width;
+  let minOutL = 255;
+  let maxOutL = 0;
+  let diffSum = 0;
+  let count = 0;
+  for (let x = x0; x <= x1; x++) {
+    const ol = luma[outOff + x] ?? 0;
+    if (ol < minOutL) minOutL = ol;
+    if (ol > maxOutL) maxOutL = ol;
+    diffSum += rgbMaxDiffByIndex(gray, inOff + x, outOff + x);
+    count += 1;
+  }
+  if (count === 0) return false;
+  // Adjacent clock text / busy UI right above or below the cap.
+  if (maxOutL - minOutL > 24) return false;
+  // Same-color header seamlessly merging past the cap without dual walls (e.g. PogChamps header).
+  if (diffSum / count < 18) return false;
+
+  return true;
+}
+
 interface RefinedBarBounds extends BarPixelSpan {
   leftExact: number;
   rightExact: number;
   topExact: number;
   bottomExact: number;
+  topCapClean: boolean;
+  bottomCapClean: boolean;
 }
 
 /**
@@ -618,6 +847,274 @@ function capHasBoundingWalls(
       : computeVerticalWallContrast(gray, x1 + 1, sy, ey);
 
   return Math.max(leftWall.activeFrac, rightWall.activeFrac) >= 0.35;
+}
+
+/**
+ * Compute median RGB of clean horizontally uniform rows inside `[x0..x1] x [y0..y1]`.
+ */
+function sampleCleanRegionRgb(
+  gray: GrayFrame,
+  x0: number,
+  x1: number,
+  y0: number,
+  y1: number,
+): [number, number, number] | null {
+  const sy = clamp(y0, 0, gray.height - 1);
+  const ey = clamp(y1, sy, gray.height - 1);
+  const sx = clamp(x0, 0, gray.width - 1);
+  const ex = clamp(x1, sx, gray.width - 1);
+  const rs: number[] = [];
+  const gs: number[] = [];
+  const bs: number[] = [];
+  const { width, rgba, luma } = gray;
+
+  for (let y = sy; y <= ey; y++) {
+    let minL = 255;
+    let maxL = 0;
+    const rowOff = y * width;
+    for (let x = sx; x <= ex; x++) {
+      const lv = luma[rowOff + x] ?? 0;
+      if (lv < minL) minL = lv;
+      if (lv > maxL) maxL = lv;
+    }
+    if (maxL - minL > 28) continue;
+    for (let x = sx; x <= ex; x++) {
+      const p = (rowOff + x) << 2;
+      rs.push(rgba[p] ?? 0);
+      gs.push(rgba[p + 1] ?? 0);
+      bs.push(rgba[p + 2] ?? 0);
+    }
+  }
+
+  if (rs.length === 0) {
+    for (let y = sy; y <= ey; y++) {
+      const rowOff = y * width;
+      for (let x = sx; x <= ex; x++) {
+        const p = (rowOff + x) << 2;
+        rs.push(rgba[p] ?? 0);
+        gs.push(rgba[p + 1] ?? 0);
+        bs.push(rgba[p + 2] ?? 0);
+      }
+    }
+  }
+  if (rs.length === 0) return null;
+
+  rs.sort((a, b) => a - b);
+  gs.sort((a, b) => a - b);
+  bs.sort((a, b) => a - b);
+  const mid = rs.length >>> 1;
+  return [rs[mid]!, gs[mid]!, bs[mid]!];
+}
+
+function maxRgbDiffTuple(
+  r1: number,
+  g1: number,
+  b1: number,
+  r2: number,
+  g2: number,
+  b2: number,
+): number {
+  return Math.max(Math.abs(r1 - r2), Math.abs(g1 - g2), Math.abs(b1 - b2));
+}
+
+/**
+ * Scan up to 3.5% of board height above `topExact` and below `bottomExact` strictly inside
+ * `[x0..x1]`, extending only over rows that stay horizontally uniform, keep crisp left/right
+ * vertical walls aligned to `[x0, x1]`, match the bar's cap color, and differ clearly from
+ * adjacent outer backdrop pixels (covers slightly over-tall OBS eval bars without header bleed).
+ */
+function extendBoundedOverTallCaps(
+  gray: GrayFrame,
+  x0: number,
+  x1: number,
+  topExact: number,
+  bottomExact: number,
+  boardH: number,
+  boardSide: BoardSide,
+): { topExact: number; bottomExact: number } {
+  const { width, height, rgba, luma, sat } = gray;
+  const maxExt = Math.max(2, Math.ceil(boardH * 0.035));
+  const anchorY0 = clamp(Math.round(topExact), 0, height - 1);
+  const anchorY1 = clamp(Math.round(bottomExact) - 1, anchorY0, height - 1);
+  const capSampleSpan = Math.min(12, Math.max(4, Math.floor((anchorY1 - anchorY0 + 1) * 0.14)));
+
+  const topRef = sampleCleanRegionRgb(
+    gray,
+    x0,
+    x1,
+    anchorY0,
+    Math.min(anchorY1, anchorY0 + capSampleSpan),
+  );
+  const botRef = sampleCleanRegionRgb(
+    gray,
+    x0,
+    x1,
+    Math.max(anchorY0, anchorY1 - capSampleSpan),
+    anchorY1,
+  );
+
+  const rowExtendsCap = (y: number, refRgb: [number, number, number]): boolean => {
+    if (y < 0 || y >= height) return false;
+    const rowOff = y * width;
+    let minL = 255;
+    let maxL = 0;
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    let sumSat = 0;
+    const bw = x1 - x0 + 1;
+
+    for (let x = x0; x <= x1; x++) {
+      const idx = rowOff + x;
+      const lv = luma[idx] ?? 0;
+      if (lv < minL) minL = lv;
+      if (lv > maxL) maxL = lv;
+      sumSat += sat[idx] ?? 0;
+      const p = idx << 2;
+      sumR += rgba[p] ?? 0;
+      sumG += rgba[p + 1] ?? 0;
+      sumB += rgba[p + 2] ?? 0;
+    }
+
+    if (maxL - minL > 22 || sumSat / bw > 44) return false;
+
+    const meanR = sumR / bw;
+    const meanG = sumG / bw;
+    const meanB = sumB / bw;
+    if (maxRgbDiffTuple(meanR, meanG, meanB, refRgb[0], refRgb[1], refRgb[2]) > 18) {
+      return false;
+    }
+
+    // Both left and right edges must have crisp walls aligned strictly to [x0, x1].
+    // This immediately stops dark headers spanning across [barLeft .. boardRight].
+    if (x0 > 0) {
+      const leftStep = Math.max(
+        rgbMaxDiffAt(gray, x0 - 1, y, x0, y),
+        x0 >= 2 ? rgbMaxDiffAt(gray, x0 - 2, y, x0, y) : 0,
+      );
+      if (leftStep < 22) return false;
+      const pLeft = (rowOff + x0 - 1) << 2;
+      if (
+        maxRgbDiffTuple(meanR, meanG, meanB, rgba[pLeft]!, rgba[pLeft + 1]!, rgba[pLeft + 2]!) < 22
+      ) {
+        return false;
+      }
+    }
+
+    if (x1 + 1 < width) {
+      const rightStep = Math.max(
+        rgbMaxDiffAt(gray, x1, y, x1 + 1, y),
+        x1 + 2 < width ? rgbMaxDiffAt(gray, x1, y, x1 + 2, y) : 0,
+      );
+      if (rightStep < 22) return false;
+      const pRight = (rowOff + x1 + 1) << 2;
+      if (
+        maxRgbDiffTuple(meanR, meanG, meanB, rgba[pRight]!, rgba[pRight + 1]!, rgba[pRight + 2]!) <
+        22
+      ) {
+        return false;
+      }
+    }
+
+    // Confirm row differs clearly from the outer backdrop 2-3 px outside the bar.
+    const outerSampleX =
+      boardSide === "right"
+        ? x0 >= 3
+          ? x0 - 2
+          : x0 >= 1
+            ? x0 - 1
+            : -1
+        : x1 + 3 < width
+          ? x1 + 2
+          : x1 + 1 < width
+            ? x1 + 1
+            : -1;
+    if (outerSampleX >= 0) {
+      const pOut = (rowOff + outerSampleX) << 2;
+      if (
+        maxRgbDiffTuple(meanR, meanG, meanB, rgba[pOut]!, rgba[pOut + 1]!, rgba[pOut + 2]!) < 24
+      ) {
+        return false;
+      }
+    }
+
+    return true;
+  };
+
+  let nextTop = topExact;
+  if (topRef) {
+    const startUp = Math.round(topExact) - 1;
+    for (let step = 0; step < maxExt; step++) {
+      const y = startUp - step;
+      if (y < 0) break;
+      // Stop if there is a crisp horizontal cap border separating row y from row y+1.
+      if (y + 1 < height && computeHorizontalWallContrast(gray, y + 1, x0, x1).meanDiff >= 18) {
+        break;
+      }
+      if (!rowExtendsCap(y, topRef)) break;
+      nextTop = y;
+    }
+  }
+
+  let nextBottom = bottomExact;
+  if (botRef) {
+    const startDn = Math.round(bottomExact);
+    for (let step = 0; step < maxExt; step++) {
+      const y = startDn + step;
+      if (y >= height) break;
+      if (y > 0 && computeHorizontalWallContrast(gray, y, x0, x1).meanDiff >= 18) {
+        break;
+      }
+      if (!rowExtendsCap(y, botRef)) break;
+      nextBottom = y + 1;
+    }
+  }
+
+  return { topExact: nextTop, bottomExact: nextBottom };
+}
+
+/**
+ * Returns true if vertical column `colX` over `[y0..y1]` matches the outer backdrop rather
+ * than the bar interior `barRefX` (indicating a 1-2 px backdrop gap between bar and board
+ * that must not be swallowed when snapping the board-facing edge).
+ */
+function isColumnBackdropGap(
+  gray: GrayFrame,
+  colX: number,
+  barRefX: number,
+  outerBackdropX: number,
+  y0: number,
+  y1: number,
+): boolean {
+  if (
+    colX < 0 ||
+    colX >= gray.width ||
+    barRefX < 0 ||
+    barRefX >= gray.width ||
+    outerBackdropX < 0 ||
+    outerBackdropX >= gray.width
+  ) {
+    return false;
+  }
+  const sy = clamp(y0, 0, gray.height - 1);
+  const ey = clamp(y1, sy, gray.height - 1);
+  const { width } = gray;
+
+  let diffToBar = 0;
+  let diffToBg = 0;
+  let count = 0;
+
+  for (let y = sy; y <= ey; y++) {
+    const rowOff = y * width;
+    diffToBar += rgbMaxDiffByIndex(gray, rowOff + colX, rowOff + barRefX);
+    diffToBg += rgbMaxDiffByIndex(gray, rowOff + colX, rowOff + outerBackdropX);
+    count += 1;
+  }
+
+  if (count === 0) return false;
+  const meanToBar = diffToBar / count;
+  const meanToBg = diffToBg / count;
+  return meanToBg <= 16 && meanToBar >= 36 && meanToBar > meanToBg * 2.5;
 }
 
 /**
@@ -655,9 +1152,25 @@ function refineBarWithBoard(
 
   if (board.side === "right") {
     const maxAllowedX1 = Math.max(0, Math.floor(board.boardLeftExact) - 1);
+    const outerBgX = x0 >= 2 ? x0 - 2 : x0 >= 1 ? x0 - 1 : -1;
+    let maxGapSafeBoundary = Math.round(board.boardLeftExact);
+    // Do not swallow a genuine 1-2 px backdrop gap between bar and board.
+    if (outerBgX >= 0 && board.gapPx >= 1 && board.gapPx <= 2) {
+      let allGap = true;
+      for (let gx = x1 + 1; gx < maxGapSafeBoundary; gx++) {
+        if (!isColumnBackdropGap(gray, gx, x1, outerBgX, snapY0, snapY1)) {
+          allGap = false;
+          break;
+        }
+      }
+      if (allGap) {
+        maxGapSafeBoundary = x1 + 1;
+      }
+    }
+
     const minBoundary = Math.max(x0 + 2, x1 + 1 - 2);
-    const maxBoundary = Math.min(Math.round(board.boardLeftExact), x1 + 1 + 2);
-    if (board.gapPx === 0 && Math.abs(x1 + 1 - board.boardLeftExact) <= 1.25) {
+    const maxBoundary = Math.min(maxGapSafeBoundary, x1 + 1 + 2);
+    if (board.gapPx === 0 && Math.abs(x1 + 1 - board.boardLeftExact) <= 1.5) {
       x1 = maxAllowedX1;
       rightExact = board.boardLeftExact;
     } else if (minBoundary <= maxBoundary) {
@@ -669,8 +1182,9 @@ function refineBarWithBoard(
         snapY0,
         snapY1,
       );
-      rightExact = Math.min(board.boardLeftExact, snappedBoundary);
-      x1 = Math.min(maxAllowedX1, Math.floor(rightExact) - 1);
+      const subRight = estimateSubpixelVerticalEdge(gray, snappedBoundary, snapY0, snapY1);
+      rightExact = Math.min(board.boardLeftExact, subRight);
+      x1 = Math.min(maxAllowedX1, Math.max(x0 + 1, Math.floor(rightExact) - 1));
     } else {
       x1 = maxAllowedX1;
       rightExact = board.boardLeftExact;
@@ -681,12 +1195,30 @@ function refineBarWithBoard(
     if (minLeft <= maxLeft) {
       x0 = snapOuterEdgeToPeakGradient(gray, x0, minLeft, maxLeft, snapY0, snapY1);
     }
-    leftExact = x0;
+    leftExact = Math.min(
+      rightExact - 1,
+      clamp(estimateSubpixelVerticalEdge(gray, x0, snapY0, snapY1), 0, width - 1),
+    );
   } else {
     const minAllowedX0 = Math.min(width - 1, Math.ceil(board.boardRightExact));
-    const minBoundary = Math.max(Math.round(board.boardRightExact), x0 - 2);
+    const outerBgX = x1 + 2 < width ? x1 + 2 : x1 + 1 < width ? x1 + 1 : -1;
+    let minGapSafeBoundary = Math.round(board.boardRightExact);
+    if (outerBgX >= 0 && board.gapPx >= 1 && board.gapPx <= 2) {
+      let allGap = true;
+      for (let gx = minGapSafeBoundary; gx < x0; gx++) {
+        if (!isColumnBackdropGap(gray, gx, x0, outerBgX, snapY0, snapY1)) {
+          allGap = false;
+          break;
+        }
+      }
+      if (allGap) {
+        minGapSafeBoundary = x0;
+      }
+    }
+
+    const minBoundary = Math.max(minGapSafeBoundary, x0 - 2);
     const maxBoundary = Math.min(x1 - 1, x0 + 2);
-    if (board.gapPx === 0 && Math.abs(x0 - board.boardRightExact) <= 1.25) {
+    if (board.gapPx === 0 && Math.abs(x0 - board.boardRightExact) <= 1.5) {
       x0 = minAllowedX0;
       leftExact = board.boardRightExact;
     } else if (minBoundary <= maxBoundary) {
@@ -698,8 +1230,9 @@ function refineBarWithBoard(
         snapY0,
         snapY1,
       );
-      leftExact = Math.max(board.boardRightExact, snappedBoundary);
-      x0 = Math.max(minAllowedX0, Math.ceil(leftExact));
+      const subLeft = estimateSubpixelVerticalEdge(gray, snappedBoundary, snapY0, snapY1);
+      leftExact = Math.max(board.boardRightExact, subLeft);
+      x0 = Math.max(minAllowedX0, Math.min(x1 - 1, Math.ceil(leftExact)));
     } else {
       x0 = minAllowedX0;
       leftExact = board.boardRightExact;
@@ -707,8 +1240,9 @@ function refineBarWithBoard(
 
     const minRightBoundary = Math.max(x0 + 2, x1 + 1 - 2);
     const maxRightBoundary = Math.min(width, x1 + 1 + 2, x0 + maxBarW);
+    let snappedRightEdge = x1 + 1;
     if (minRightBoundary <= maxRightBoundary) {
-      const snappedBoundary = snapOuterEdgeToPeakGradient(
+      snappedRightEdge = snapOuterEdgeToPeakGradient(
         gray,
         x1 + 1,
         minRightBoundary,
@@ -716,9 +1250,12 @@ function refineBarWithBoard(
         snapY0,
         snapY1,
       );
-      x1 = Math.min(width - 1, snappedBoundary - 1);
+      x1 = Math.min(width - 1, snappedRightEdge - 1);
     }
-    rightExact = x1 + 1;
+    rightExact = Math.max(
+      leftExact + 1,
+      clamp(estimateSubpixelVerticalEdge(gray, snappedRightEdge, snapY0, snapY1), 1, width),
+    );
   }
 
   x0 = clamp(x0, 0, width - 1);
@@ -744,6 +1281,19 @@ function refineBarWithBoard(
     } else if (capHasBoundingWalls(gray, x0, x1, bar.y1, bY1)) {
       bottomExact = board.boardBottomExact;
     }
+
+    // Bounded cap continuation up to 3.5% of board height for slightly over-tall OBS eval bars.
+    const extended = extendBoundedOverTallCaps(
+      gray,
+      x0,
+      x1,
+      topExact,
+      bottomExact,
+      boardH,
+      board.side,
+    );
+    topExact = extended.topExact;
+    bottomExact = extended.bottomExact;
   } else {
     topExact = Math.max(board.boardTopExact, bar.y0);
     bottomExact = Math.min(board.boardBottomExact, bar.y1 + 1);
@@ -751,6 +1301,9 @@ function refineBarWithBoard(
 
   const y0 = clamp(Math.round(topExact), 0, height - 1);
   const y1 = clamp(Math.round(bottomExact) - 1, y0, height - 1);
+
+  const topCapClean = capBoundaryWallsClean(gray, x0, x1, y0, y0 - 1);
+  const bottomCapClean = capBoundaryWallsClean(gray, x0, x1, y1, y1 + 1);
 
   return {
     x0,
@@ -761,7 +1314,204 @@ function refineBarWithBoard(
     rightExact: clamp(rightExact, leftExact + 1, width),
     topExact: clamp(topExact, 0, height - 1),
     bottomExact: clamp(bottomExact, topExact + 1, height),
+    topCapClean,
+    bottomCapClean,
   };
+}
+
+/**
+ * Compute mean luminance immediately outside the outer vertical wall over `[y0..y1]`.
+ */
+function meanOuterBackdropLuma(
+  gray: GrayFrame,
+  bar: BarPixelSpan,
+  boardSide: BoardSide,
+  y0: number,
+  y1: number,
+): number {
+  const sy = clamp(y0, 0, gray.height - 1);
+  const ey = clamp(y1, sy, gray.height - 1);
+  const sampleX =
+    boardSide === "right"
+      ? clamp(bar.x0 - 2, 0, gray.width - 1)
+      : clamp(bar.x1 + 2, 0, gray.width - 1);
+  let sum = 0;
+  let count = 0;
+  for (let y = sy; y <= ey; y++) {
+    sum += gray.luma[y * gray.width + sampleX] ?? 0;
+    count += 1;
+  }
+  return count > 0 ? sum / count : 128;
+}
+
+/**
+ * Measure longest contiguous run of inactive outer-wall rows (`diff < 14`) across `[y0..y1]`.
+ * Rejects segmented sidebars (clock + gap + move-list + gap + clock) next to an empty gutter.
+ */
+function computeOuterWallContinuity(
+  gray: GrayFrame,
+  wallX: number,
+  y0: number,
+  y1: number,
+): { activeFrac: number; maxGapPx: number } {
+  const sy = clamp(y0, 0, gray.height - 1);
+  const ey = clamp(y1, sy, gray.height - 1);
+  const total = ey - sy + 1;
+  if (total <= 0 || wallX <= 0 || wallX >= gray.width) {
+    return { activeFrac: 0, maxGapPx: total };
+  }
+
+  let active = 0;
+  let curGap = 0;
+  let maxGap = 0;
+  const w = gray.width;
+
+  for (let y = sy; y <= ey; y++) {
+    const idx = y * w + wallX;
+    let diff = rgbMaxDiffByIndex(gray, idx - 1, idx);
+    if (wallX >= 2 && wallX + 1 < w) {
+      const wide = rgbMaxDiffByIndex(gray, idx - 2, idx + 1);
+      if (wide > diff) diff = wide;
+    }
+    if (diff >= 14) {
+      active += 1;
+      curGap = 0;
+    } else {
+      curGap += 1;
+      if (curGap > maxGap) maxGap = curGap;
+    }
+  }
+
+  return {
+    activeFrac: active / total,
+    maxGapPx: maxGap,
+  };
+}
+
+/**
+ * Verify that a 100% uniform (non-bimodal) candidate is a genuine bounded eval bar rather
+ * than a seamless dark/light page background gutter between a chessboard and a side panel.
+ */
+function verifyUniformBarBounded(
+  gray: GrayFrame,
+  bar: BarPixelSpan,
+  boardSide: BoardSide,
+  photo: VerticalBarPhotometry,
+): boolean {
+  const { width, height, rgba, luma, sat } = gray;
+  const { x0, x1, y0, y1 } = bar;
+  const bh = y1 - y0 + 1;
+
+  // 1. Require a continuous outer vertical wall (rejects segmented clock/panel sidebars).
+  const isFrameBorder =
+    (boardSide === "right" && x0 === 0) || (boardSide === "left" && x1 === width - 1);
+  if (!isFrameBorder) {
+    const wallX = boardSide === "right" ? x0 : x1 + 1;
+    const inset = Math.min(3, Math.floor(bh * 0.04));
+    const continuity = computeOuterWallContinuity(gray, wallX, y0 + inset, y1 - inset);
+    const maxAllowedGap = Math.max(4, Math.round(bh * 0.06));
+    if (continuity.activeFrac < 0.85 || continuity.maxGapPx > maxAllowedGap) {
+      return false;
+    }
+  }
+
+  // 2. Reject candidates whose interior seamlessly continues into page background above and
+  //    below [y0, y1] unless high-contrast mate/score cap text ("-M1", "+M1") is present.
+  const midTrim = Math.max(4, Math.floor(bh * 0.18));
+  const interiorRgb = sampleCleanRegionRgb(
+    gray,
+    x0,
+    x1,
+    y0 + midTrim,
+    Math.max(y0 + midTrim, y1 - midTrim),
+  );
+  if (!interiorRgb) return false;
+
+  const meanDiffToInterior = (sy: number, ey: number): number => {
+    let sum = 0;
+    let count = 0;
+    for (let y = sy; y <= ey; y++) {
+      const rowOff = y * width;
+      for (let x = x0; x <= x1; x++) {
+        const p = (rowOff + x) << 2;
+        sum += maxRgbDiffTuple(
+          rgba[p]!,
+          rgba[p + 1]!,
+          rgba[p + 2]!,
+          interiorRgb[0],
+          interiorRgb[1],
+          interiorRgb[2],
+        );
+        count += 1;
+      }
+    }
+    return count > 0 ? sum / count : 255;
+  };
+
+  const canCheckTop = y0 >= 2;
+  const canCheckBot = y1 <= height - 3;
+
+  let topSeamless = false;
+  if (canCheckTop) {
+    const bgDiff = meanDiffToInterior(Math.max(0, y0 - 5), y0 - 2);
+    const edgeDiff = Math.max(
+      computeHorizontalWallContrast(gray, y0, x0, x1).meanDiff,
+      y0 >= 1 ? computeHorizontalWallContrast(gray, y0 - 1, x0, x1).meanDiff : 0,
+      y0 + 1 < height ? computeHorizontalWallContrast(gray, y0 + 1, x0, x1).meanDiff : 0,
+    );
+    topSeamless = bgDiff <= 13 && edgeDiff < 15;
+  }
+
+  let botSeamless = false;
+  if (canCheckBot) {
+    const bgDiff = meanDiffToInterior(y1 + 2, Math.min(height - 1, y1 + 5));
+    const edgeDiff = Math.max(
+      computeHorizontalWallContrast(gray, y1 + 1, x0, x1).meanDiff,
+      computeHorizontalWallContrast(gray, y1, x0, x1).meanDiff,
+      y1 + 2 < height ? computeHorizontalWallContrast(gray, y1 + 2, x0, x1).meanDiff : 0,
+    );
+    botSeamless = bgDiff <= 13 && edgeDiff < 15;
+  }
+
+  const isSeamlessBg =
+    canCheckTop && canCheckBot
+      ? topSeamless && botSeamless
+      : canCheckTop
+        ? topSeamless
+        : canCheckBot
+          ? botSeamless
+          : false;
+
+  if (!isSeamlessBg) {
+    return true;
+  }
+
+  // Check for high-contrast mate/score cap text inside the top or bottom 10% cap.
+  const capH = clamp(Math.round(bh * 0.11), 6, 22);
+  const refLuma = photo.topLuma;
+
+  const capHasTextGlyphs = (sy: number, ey: number): boolean => {
+    let contrastRows = 0;
+    let contrastPixels = 0;
+    for (let y = sy; y <= ey; y++) {
+      let rowHits = 0;
+      const rowOff = y * width;
+      for (let x = x0; x <= x1; x++) {
+        const idx = rowOff + x;
+        if (Math.abs((luma[idx] ?? 0) - refLuma) >= 38 && (sat[idx] ?? 0) <= 65) {
+          rowHits += 1;
+          contrastPixels += 1;
+        }
+      }
+      if (rowHits > 0) contrastRows += 1;
+    }
+    return contrastRows >= 2 && contrastPixels >= 3;
+  };
+
+  return (
+    capHasTextGlyphs(y0, Math.min(y1, y0 + capH - 1)) ||
+    capHasTextGlyphs(Math.max(y0, y1 - capH + 1), y1)
+  );
 }
 
 /**
@@ -796,10 +1546,34 @@ function hasBoundedOuterWall(
     const bestHalfActive = Math.max(topWall.activeFrac, botWall.activeFrac);
     const bestHalfMean = Math.max(topWall.meanDiff, botWall.meanDiff);
 
-    if (bestHalfActive < 0.78 || bestHalfMean < 24 || outerWall.activeFrac < 0.42) {
-      return { ok: false, outerWall };
+    if (bestHalfActive >= 0.78 && bestHalfMean >= 24 && outerWall.activeFrac >= 0.42) {
+      return { ok: true, outerWall };
     }
-    return { ok: true, outerWall };
+
+    // Pure-black studio backdrop support: allow bimodal bars whose dark half blends seamlessly
+    // into a near-black outer backdrop to validate via their higher-contrast light segment.
+    const topIsLight = photo.topLuma >= photo.bottomLuma;
+    const lightWall = topIsLight ? topWall : botWall;
+    const darkLuma = Math.min(photo.topLuma, photo.bottomLuma);
+    const darkY0 = topIsLight ? sy : bar.y0;
+    const darkY1 = topIsLight ? bar.y1 : sy - 1;
+    if (
+      darkLuma <= 62 &&
+      lightWall.activeFrac >= 0.78 &&
+      lightWall.meanDiff >= 32 &&
+      meanOuterBackdropLuma(gray, bar, boardSide, darkY0, darkY1) <= 36
+    ) {
+      return {
+        ok: true,
+        outerWall: {
+          meanDiff: Math.max(outerWall.meanDiff, lightWall.meanDiff * 0.7),
+          strongFrac: Math.max(outerWall.strongFrac, lightWall.strongFrac * 0.7),
+          activeFrac: Math.max(outerWall.activeFrac, lightWall.activeFrac * 0.7),
+        },
+      };
+    }
+
+    return { ok: false, outerWall };
   }
 
   if (outerWall.activeFrac < 0.72 || outerWall.meanDiff < 24) {
@@ -834,11 +1608,26 @@ function evaluateBarCandidate(
     x1 === gray.width - 1
       ? { meanDiff: 30, strongFrac: 0.7, activeFrac: 0.9 }
       : computeVerticalWallContrast(gray, x1 + 1, y0, y1);
-  if (
-    Math.max(preLeftWall.activeFrac, preRightWall.activeFrac) < 0.42 ||
-    Math.min(preLeftWall.activeFrac, preRightWall.activeFrac) < 0.25
-  ) {
+  if (Math.max(preLeftWall.activeFrac, preRightWall.activeFrac) < 0.42) {
     return null;
+  }
+  if (Math.min(preLeftWall.activeFrac, preRightWall.activeFrac) < 0.25) {
+    let blackBackdropBimodalOk = false;
+    if (initPhoto.kind === "bimodal" && initPhoto.splitY !== null) {
+      const weakerWallX = preLeftWall.activeFrac <= preRightWall.activeFrac ? x0 : x1 + 1;
+      const sy = clamp(initPhoto.splitY, y0 + 3, y1 - 3);
+      const segA = computeVerticalWallContrast(gray, weakerWallX, y0, sy - 1);
+      const segB = computeVerticalWallContrast(gray, weakerWallX, sy, y1);
+      if (
+        (segA.activeFrac >= 0.72 && segA.meanDiff >= 24) ||
+        (segB.activeFrac >= 0.72 && segB.meanDiff >= 24)
+      ) {
+        blackBackdropBimodalOk = true;
+      }
+    }
+    if (!blackBackdropBimodalOk) {
+      return null;
+    }
   }
 
   const maxGapPx =
@@ -878,6 +1667,7 @@ function evaluateBarCandidate(
   if (finalPhoto.kind === "uniform") {
     const maxUniGap = Math.max(4, Math.min(8, Math.round((rH / 8) * 0.28)));
     if (refinedGap > maxUniGap || bestBoard.score < 0.74) return null;
+    if (!verifyUniformBarBounded(gray, refined, bestBoard.side, finalPhoto)) return null;
   }
 
   const outerCheck = hasBoundedOuterWall(gray, refined, bestBoard.side, finalPhoto);
@@ -916,6 +1706,8 @@ function evaluateBarCandidate(
     rightExact: refined.rightExact,
     topExact: refined.topExact,
     bottomExact: refined.bottomExact,
+    topCapClean: refined.topCapClean,
+    bottomCapClean: refined.bottomCapClean,
     photo: finalPhoto,
     board: bestBoard,
     confidence,
@@ -987,7 +1779,7 @@ export function detectEvalBars(
   const maxWidthFrac = clamp(options?.maxWidthFrac ?? 0.05, 0.015, 0.12);
   const minConfidence = clamp(options?.minConfidence ?? 0.58, 0.1, 0.99);
   const maxDetections = Math.max(1, Math.round(options?.maxDetections ?? 6));
-  const outerBleedNorm = clamp(options?.outerBleedNorm ?? DEFAULT_OUTER_BLEED_NORM, 0, 0.004);
+  const outerBleedNorm = clamp(options?.outerBleedNorm ?? DEFAULT_CV_OUTER_BLEED_NORM, 0, 0.004);
   const minorBleedNorm = clamp(options?.minorBleedNorm ?? DEFAULT_MINOR_BLEED_NORM, 0, 0.002);
 
   const gray = extractGrayFrame(frame);
@@ -1019,6 +1811,8 @@ export function detectEvalBars(
   const detections: EvalBarDetection[] = [];
 
   for (const cand of candidates) {
+    const boardEdgeExact =
+      cand.board.side === "right" ? cand.board.boardLeftExact : cand.board.boardRightExact;
     const rect = finalizeBarRect(
       frame.width,
       frame.height,
@@ -1027,8 +1821,11 @@ export function detectEvalBars(
       cand.rightExact,
       cand.bottomExact,
       cand.board.side,
+      boardEdgeExact,
       outerBleedNorm,
       minorBleedNorm,
+      cand.topCapClean,
+      cand.bottomCapClean,
     );
     if (!rect) continue;
 
@@ -1071,6 +1868,96 @@ export function detectEvalBars(
   return detections;
 }
 
+/** Candidate ROI input for batch verification against a single shared GrayFrame. */
+export interface EvalRoiCandidate {
+  readonly rect: NormalizedRect;
+  readonly boardSide?: BoardSide;
+}
+
+const ROI_JITTER_OFFSETS: ReadonlyArray<readonly [number, number]> = [
+  [0, 0],
+  [1, 0],
+  [0, -1],
+  [1, -1],
+  [-1, 0],
+  [0, 1],
+  [-1, 1],
+];
+
+function verifyEvalRoiOnGray(
+  gray: GrayFrame,
+  rect: NormalizedRect,
+  boardSide: BoardSide | undefined,
+  minConfidence: number,
+  outerBleedNorm: number,
+  minorBleedNorm: number,
+): VerifyEvalRoiResult {
+  const normalized = normalizeRect(rect);
+  if (!normalized) {
+    return { present: false, confidence: 0 };
+  }
+
+  const px = projectNormalizedRectToFrameRect(normalized, gray.width, gray.height);
+  if (!px || px.width < 2 || px.height < 36) {
+    return { present: false, confidence: 0 };
+  }
+
+  const baseX0 = px.x;
+  const baseX1 = Math.min(gray.width - 1, px.x + px.width - 1);
+  const baseY0 = px.y;
+  const baseY1 = Math.min(gray.height - 1, px.y + px.height - 1);
+
+  let best: RawCandidate | null = null;
+  for (const [dx0, dx1] of ROI_JITTER_OFFSETS) {
+    const cx0 = clamp(baseX0 + dx0, 0, gray.width - 2);
+    const cx1 = clamp(baseX1 + dx1, cx0 + 1, gray.width - 1);
+    const cand = evaluateBarCandidate(
+      gray,
+      { x0: cx0, x1: cx1, y0: baseY0, y1: baseY1 },
+      boardSide,
+    );
+    if (cand && cand.rankScore > (best?.rankScore ?? -1)) {
+      best = cand;
+    }
+  }
+
+  if (!best || best.confidence < minConfidence) {
+    return {
+      present: false,
+      confidence: best ? round4(best.confidence) : 0,
+    };
+  }
+
+  const boardEdgeExact =
+    best.board.side === "right" ? best.board.boardLeftExact : best.board.boardRightExact;
+  const refinedRect = finalizeBarRect(
+    gray.width,
+    gray.height,
+    best.leftExact,
+    best.topExact,
+    best.rightExact,
+    best.bottomExact,
+    best.board.side,
+    boardEdgeExact,
+    outerBleedNorm,
+    minorBleedNorm,
+    best.topCapClean,
+    best.bottomCapClean,
+  );
+
+  if (!refinedRect) {
+    return { present: false, confidence: 0 };
+  }
+
+  return {
+    present: true,
+    confidence: round4(best.confidence),
+    refinedRect,
+    boardSide: best.board.side,
+    kind: best.photo.kind as EvalBarKind,
+  };
+}
+
 /**
  * Targeted ROI verifier for Stage 4 bundled/cached/user presets.
  * Inspects only the candidate rectangle (with tiny ±1 px horizontal jitter tolerance) and its
@@ -1090,79 +1977,44 @@ export function verifyEvalRoi(
     return { present: false, confidence: 0 };
   }
 
-  const normalized = normalizeRect(rect);
-  if (!normalized) {
-    return { present: false, confidence: 0 };
-  }
+  const minConfidence = clamp(options?.minConfidence ?? 0.55, 0.1, 0.99);
+  const outerBleedNorm = clamp(options?.outerBleedNorm ?? DEFAULT_CV_OUTER_BLEED_NORM, 0, 0.004);
+  const minorBleedNorm = clamp(options?.minorBleedNorm ?? DEFAULT_MINOR_BLEED_NORM, 0, 0.002);
+  const gray = extractGrayFrame(frame);
+  return verifyEvalRoiOnGray(gray, rect, boardSide, minConfidence, outerBleedNorm, minorBleedNorm);
+}
 
-  const px = projectNormalizedRectToFrameRect(normalized, frame.width, frame.height);
-  if (!px || px.width < 2 || px.height < 36) {
-    return { present: false, confidence: 0 };
+/**
+ * Batch targeted ROI verifier that extracts GrayFrame once across all candidate ROIs
+ * (fast-path priority verification for manual verified masks, cached ROIs, and bundled variants).
+ */
+export function verifyEvalRois(
+  frame: FrameBuffer,
+  candidates: readonly EvalRoiCandidate[],
+  options?: VerifyEvalRoiOptions,
+): VerifyEvalRoiResult[] {
+  if (candidates.length === 0) return [];
+  if (
+    frame.width < 64 ||
+    frame.height < 64 ||
+    frame.data.length < frame.width * frame.height * 4
+  ) {
+    return candidates.map(() => ({ present: false, confidence: 0 }));
   }
 
   const minConfidence = clamp(options?.minConfidence ?? 0.55, 0.1, 0.99);
-  const outerBleedNorm = clamp(options?.outerBleedNorm ?? DEFAULT_OUTER_BLEED_NORM, 0, 0.004);
+  const outerBleedNorm = clamp(options?.outerBleedNorm ?? DEFAULT_CV_OUTER_BLEED_NORM, 0, 0.004);
   const minorBleedNorm = clamp(options?.minorBleedNorm ?? DEFAULT_MINOR_BLEED_NORM, 0, 0.002);
-
   const gray = extractGrayFrame(frame);
 
-  const baseX0 = px.x;
-  const baseX1 = Math.min(frame.width - 1, px.x + px.width - 1);
-  const baseY0 = px.y;
-  const baseY1 = Math.min(frame.height - 1, px.y + px.height - 1);
-
-  const offsets: Array<[number, number]> = [
-    [0, 0],
-    [1, 0],
-    [0, -1],
-    [1, -1],
-    [-1, 0],
-    [0, 1],
-    [-1, 1],
-  ];
-
-  let best: RawCandidate | null = null;
-  for (const [dx0, dx1] of offsets) {
-    const cx0 = clamp(baseX0 + dx0, 0, frame.width - 2);
-    const cx1 = clamp(baseX1 + dx1, cx0 + 1, frame.width - 1);
-    const cand = evaluateBarCandidate(
+  return candidates.map((cand) =>
+    verifyEvalRoiOnGray(
       gray,
-      { x0: cx0, x1: cx1, y0: baseY0, y1: baseY1 },
-      boardSide,
-    );
-    if (cand && cand.rankScore > (best?.rankScore ?? -1)) {
-      best = cand;
-    }
-  }
-
-  if (!best || best.confidence < minConfidence) {
-    return {
-      present: false,
-      confidence: best ? round4(best.confidence) : 0,
-    };
-  }
-
-  const refinedRect = finalizeBarRect(
-    frame.width,
-    frame.height,
-    best.leftExact,
-    best.topExact,
-    best.rightExact,
-    best.bottomExact,
-    best.board.side,
-    outerBleedNorm,
-    minorBleedNorm,
+      cand.rect,
+      cand.boardSide,
+      minConfidence,
+      outerBleedNorm,
+      minorBleedNorm,
+    ),
   );
-
-  if (!refinedRect) {
-    return { present: false, confidence: 0 };
-  }
-
-  return {
-    present: true,
-    confidence: round4(best.confidence),
-    refinedRect,
-    boardSide: best.board.side,
-    kind: best.photo.kind as EvalBarKind,
-  };
 }

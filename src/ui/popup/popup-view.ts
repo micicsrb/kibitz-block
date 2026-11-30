@@ -1,12 +1,14 @@
 /**
- * Full Stage 2 Popup Controller: status header (YouTube/Twitch/Embeds), Smart Auto wake/pause,
- * multi-box role & style selector, inline per-mask Role/Style/Redraw/Delete editing,
- * Share Code export, quick toggles, Options launcher, and centralized EXTERNAL_LINKS footer.
+ * Streamlined KibitzBlock Popup Controller: status header (YouTube/Twitch/Embeds),
+ * recessed segmented channel Rule control (Auto / Always / Ignore), unified Masks section
+ * (+ Add Mask, inline per-mask Role/Style/Redraw/Delete editing, Copy Code, ghost Clear),
+ * 2x2 quick toggles, Options launcher, and sticky GitHub + Support footer from EXTERNAL_LINKS.
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  */
 
 import { EXTERNAL_LINKS } from "../../config/links.js";
 import type {
+  ChannelRule,
   MaskFillStyle,
   MaskRole,
   SolidColorVariant,
@@ -40,19 +42,23 @@ function fromFillChoice(choice: FillChoice): {
 }
 
 function roleDisplayName(role: MaskRole): string {
-  if (role === "eval") return "Eval";
-  if (role === "lines") return "Lines";
-  return "Custom";
+  return role === "eval" ? "Eval" : "Other";
+}
+
+function toUiRoleValue(role: MaskRole): "eval" | "lines" {
+  return role === "eval" ? "eval" : "lines";
 }
 
 function openExtensionOptions(): void {
   const ext = getExtApi();
   if (typeof ext.runtime.openOptionsPage === "function") {
     void ext.runtime.openOptionsPage();
+    window.close();
     return;
   }
   const url = ext.runtime.getURL("options/options.html");
   window.open(url, "_blank", "noopener,noreferrer");
+  window.close();
 }
 
 async function copyToClipboard(text: string): Promise<boolean> {
@@ -102,19 +108,27 @@ function createRedrawIconSvg(): SVGSVGElement {
 
 export async function initPopupView(): Promise<void> {
   const badgeEl = document.getElementById("kb-badge");
+  const unsupportedCard = document.getElementById("kb-unsupported-card");
+  const unsupportedOptionsBtn = document.getElementById("kb-unsupported-options");
+  const statusCard = document.getElementById("kb-status-card");
+  const togglesSection = document.getElementById("kb-toggles-section");
+  const peekHintEl = document.getElementById("kb-peek-hint");
   const platformTagEl = document.getElementById("kb-platform-tag");
   const channelEl = document.getElementById("kb-channel");
   const summaryEl = document.getElementById("kb-summary");
   const toggleActiveBtn = document.getElementById("kb-toggle-active") as HTMLButtonElement | null;
+  const channelRuleRow = document.getElementById("kb-channel-rule-row");
   const warningEl = document.getElementById("kb-canvas-warning");
-  const newMaskBtn = document.getElementById("kb-new-mask") as HTMLButtonElement | null;
   const masksSection = document.getElementById("kb-masks-section");
   const maskListEl = document.getElementById("kb-mask-list");
+  const newMaskBtn = document.getElementById("kb-new-mask") as HTMLButtonElement | null;
   const copyShareBtn = document.getElementById("kb-copy-share") as HTMLButtonElement | null;
   const copyFeedbackEl = document.getElementById("kb-copy-feedback");
   const clearMasksBtn = document.getElementById("kb-clear-masks") as HTMLButtonElement | null;
-  const blurRadio = document.getElementById("kb-fill-blur") as HTMLInputElement | null;
-  const blurCard = document.getElementById("kb-fill-blur-card");
+  const autoDetectRow = document.getElementById("kb-autodetect-row");
+  const autoDetectCheckbox = document.getElementById(
+    "kb-toggle-autodetect",
+  ) as HTMLInputElement | null;
   const guessCheckbox = document.getElementById("kb-toggle-guess") as HTMLInputElement | null;
   const streamerCheckbox = document.getElementById("kb-toggle-streamer") as HTMLInputElement | null;
   const ytProgressRow = document.getElementById("kb-yt-progress-row");
@@ -123,32 +137,32 @@ export async function initPopupView(): Promise<void> {
   ) as HTMLInputElement | null;
   const peekKeyKbd = document.getElementById("kb-peek-key-kbd");
   const openOptionsHeaderBtn = document.getElementById("kb-open-options");
-  const openOptionsFooterBtn = document.getElementById("kb-footer-options");
   const githubLink = document.getElementById("kb-link-github") as HTMLAnchorElement | null;
   const kofiLink = document.getElementById("kb-link-kofi") as HTMLAnchorElement | null;
-  const sponsorsLink = document.getElementById("kb-link-sponsors") as HTMLAnchorElement | null;
 
-  const roleRadios = Array.from(
-    document.querySelectorAll<HTMLInputElement>('input[name="mask-role"]'),
-  );
-  const fillRadios = Array.from(
-    document.querySelectorAll<HTMLInputElement>('input[name="fill-style"]'),
+  const channelRuleRadios = Array.from(
+    document.querySelectorAll<HTMLInputElement>('input[name="channel-rule"]'),
   );
 
   if (
     !badgeEl ||
+    !unsupportedCard ||
+    !statusCard ||
+    !togglesSection ||
+    !peekHintEl ||
     !platformTagEl ||
     !channelEl ||
     !summaryEl ||
     !toggleActiveBtn ||
+    !channelRuleRow ||
     !warningEl ||
-    !newMaskBtn ||
     !masksSection ||
     !maskListEl ||
+    !newMaskBtn ||
     !copyShareBtn ||
     !copyFeedbackEl ||
     !clearMasksBtn ||
-    !blurRadio ||
+    !autoDetectCheckbox ||
     !guessCheckbox ||
     !streamerCheckbox ||
     !ytProgressRow ||
@@ -161,43 +175,29 @@ export async function initPopupView(): Promise<void> {
   // Wire all external footer URLs strictly from src/config/links.ts
   if (githubLink) githubLink.href = EXTERNAL_LINKS.githubRepo;
   if (kofiLink) kofiLink.href = EXTERNAL_LINKS.kofi;
-  if (sponsorsLink) sponsorsLink.href = EXTERNAL_LINKS.githubSponsors;
 
   openOptionsHeaderBtn?.addEventListener("click", openExtensionOptions);
-  openOptionsFooterBtn?.addEventListener("click", openExtensionOptions);
+  unsupportedOptionsBtn?.addEventListener("click", openExtensionOptions);
 
   let currentStatus: PageStatus | null = null;
   let currentSettings: UserSettings = await loadSettings();
-  let selectedRole: MaskRole = "eval";
-  let selectedFill: FillChoice = toFillChoice(
-    currentSettings.defaultMaskStyle,
-    currentSettings.defaultSolidVariant,
-  );
   let copyTimer: number | null = null;
 
-  const syncRoleAndFillControls = (): void => {
-    for (const r of roleRadios) {
-      r.checked = r.value === selectedRole;
+  const syncTogglesFromSettings = (
+    settings: UserSettings,
+    showYtProgress: boolean,
+    canvasDegraded = false,
+  ): void => {
+    autoDetectCheckbox.checked = settings.autoDetectEnabled;
+    const autoTooltip = canvasDegraded
+      ? "Auto-Detect paused: privacy shields blocked pixel readback"
+      : settings.activationMode === "manual_only"
+        ? "Auto-Detect off in Manual Only mode (enable in Options or set channel to Always)"
+        : "Automatically detect vertical eval bars locally";
+    if (autoDetectRow) {
+      autoDetectRow.title = autoTooltip;
     }
-
-    const blurAllowed = selectedRole !== "eval";
-    blurRadio.disabled = !blurAllowed;
-    if (blurCard) {
-      blurCard.title = blurAllowed ? "" : "Blur is disabled for Eval masks";
-    }
-    if (!blurAllowed && selectedFill === "blur") {
-      selectedFill = toFillChoice(
-        currentSettings.defaultMaskStyle,
-        currentSettings.defaultSolidVariant,
-      );
-    }
-
-    for (const f of fillRadios) {
-      f.checked = f.value === selectedFill;
-    }
-  };
-
-  const syncTogglesFromSettings = (settings: UserSettings, showYtProgress: boolean): void => {
+    autoDetectCheckbox.setAttribute("aria-label", autoTooltip);
     guessCheckbox.checked = settings.guessEvalEnabled;
     streamerCheckbox.checked = settings.streamerMode;
     ytProgressCheckbox.checked = settings.hideYoutubeProgressBar;
@@ -208,21 +208,25 @@ export async function initPopupView(): Promise<void> {
   const createMaskRow = (mask: MaskSummary, index: number, canRedraw: boolean): HTMLLIElement => {
     const li = document.createElement("li");
     li.className = "kb-mask-item";
+    const isAuto = mask.scope === "auto";
 
     const roleSelect = document.createElement("select");
     roleSelect.className = "kb-mask-select kb-mask-select--role";
     roleSelect.setAttribute("aria-label", `Mask ${index + 1} role`);
     for (const opt of [
       { value: "eval", label: "Eval" },
-      { value: "lines", label: "Lines" },
-      { value: "custom", label: "Custom" },
+      { value: "lines", label: "Other" },
     ]) {
       const option = document.createElement("option");
       option.value = opt.value;
       option.textContent = opt.label;
       roleSelect.appendChild(option);
     }
-    roleSelect.value = mask.role;
+    roleSelect.value = toUiRoleValue(mask.role);
+    if (isAuto) {
+      roleSelect.disabled = true;
+      roleSelect.title = "Redraw to pin manually";
+    }
 
     const styleSelect = document.createElement("select");
     styleSelect.className = "kb-mask-select kb-mask-select--style";
@@ -269,7 +273,8 @@ export async function initPopupView(): Promise<void> {
     roleSelect.addEventListener("change", () => {
       const nextRole = roleSelect.value as MaskRole;
       const currentFill = styleSelect.value as FillChoice;
-      const nextFill: FillChoice = nextRole === "eval" && currentFill === "blur" ? "auto" : currentFill;
+      const nextFill: FillChoice =
+        nextRole === "eval" && currentFill === "blur" ? "auto" : currentFill;
       if (blurOption) {
         blurOption.disabled = nextRole === "eval";
       }
@@ -283,16 +288,34 @@ export async function initPopupView(): Promise<void> {
       void sendMaskUpdate(nextRole, nextFill);
     });
 
-    const scopeEl = document.createElement("span");
-    scopeEl.className = "kb-mask-scope";
-    scopeEl.textContent = mask.scope === "session" ? "This video" : "Channel";
+    let scopeNode: HTMLElement;
+    if (isAuto) {
+      const wrap = document.createElement("span");
+      wrap.className = "kb-mask-badge-wrap";
+      const badge = document.createElement("span");
+      badge.className = "kb-mask-badge kb-mask-badge--auto";
+      badge.textContent = "Auto";
+      badge.title = "Auto-detected eval bar";
+      wrap.appendChild(badge);
+      scopeNode = wrap;
+    } else {
+      const scopeEl = document.createElement("span");
+      scopeEl.className = "kb-mask-scope";
+      scopeEl.textContent = mask.scope === "session" ? "This video" : "Channel";
+      scopeNode = scopeEl;
+    }
 
     const redrawBtn = document.createElement("button");
     redrawBtn.type = "button";
     redrawBtn.className = "kb-mask-action kb-mask-action--redraw";
     redrawBtn.disabled = !canRedraw;
-    redrawBtn.title = "Redraw";
-    redrawBtn.setAttribute("aria-label", `Redraw ${roleDisplayName(mask.role)} mask ${index + 1}`);
+    redrawBtn.title = isAuto ? "Redraw and pin manually" : "Redraw";
+    redrawBtn.setAttribute(
+      "aria-label",
+      isAuto
+        ? `Redraw and pin auto-detected ${roleDisplayName(mask.role)} mask ${index + 1}`
+        : `Redraw ${roleDisplayName(mask.role)} mask ${index + 1}`,
+    );
     redrawBtn.appendChild(createRedrawIconSvg());
     redrawBtn.addEventListener("click", async () => {
       if (!canRedraw) return;
@@ -318,8 +341,13 @@ export async function initPopupView(): Promise<void> {
     delBtn.type = "button";
     delBtn.className = "kb-mask-action kb-mask-action--del";
     delBtn.textContent = "×";
-    delBtn.title = "Remove";
-    delBtn.setAttribute("aria-label", `Remove ${roleDisplayName(mask.role)} mask ${index + 1}`);
+    delBtn.title = isAuto ? "Hide on this video" : "Remove";
+    delBtn.setAttribute(
+      "aria-label",
+      isAuto
+        ? `Hide auto-detected ${roleDisplayName(mask.role)} mask ${index + 1}`
+        : `Remove ${roleDisplayName(mask.role)} mask ${index + 1}`,
+    );
     delBtn.addEventListener("click", async () => {
       delBtn.disabled = true;
       await sendMessageToActiveTab({
@@ -330,14 +358,17 @@ export async function initPopupView(): Promise<void> {
       await refreshStatus();
     });
 
-    li.append(roleSelect, styleSelect, scopeEl, redrawBtn, delBtn);
+    li.append(roleSelect, styleSelect, scopeNode, redrawBtn, delBtn);
     return li;
   };
 
-  const renderMaskList = (status: PageStatus): void => {
+  const renderMaskList = (status: PageStatus, showList: boolean): void => {
     maskListEl.textContent = "";
-    masksSection.hidden = status.masks.length === 0;
-    if (status.masks.length === 0) return;
+    const hasMasks = showList && status.masks.length > 0;
+    maskListEl.hidden = !hasMasks;
+    copyShareBtn.hidden = !hasMasks;
+    clearMasksBtn.hidden = !hasMasks;
+    if (!hasMasks) return;
 
     const canRedraw = status.state !== "pip_paused" && status.state !== "excluded_shorts";
     status.masks.forEach((mask, index) => {
@@ -345,35 +376,62 @@ export async function initPopupView(): Promise<void> {
     });
 
     copyShareBtn.disabled = !status.shareCode;
-    clearMasksBtn.disabled = status.masks.length === 0;
+    clearMasksBtn.disabled = false;
+  };
+
+  const syncChannelRuleControl = (status: PageStatus | null): void => {
+    const canSetRule =
+      status !== null &&
+      !status.isEmbed &&
+      status.channelId !== null &&
+      status.state !== "excluded_shorts" &&
+      status.state !== "no_video";
+    channelRuleRow.hidden = !canSetRule;
+    if (!canSetRule || !status) return;
+
+    const currentVal = status.channelRule ?? "auto";
+    for (const radio of channelRuleRadios) {
+      radio.checked = radio.value === currentVal;
+    }
   };
 
   const renderStatus = (status: PageStatus | null): void => {
     currentStatus = status;
 
     if (!status) {
-      badgeEl.textContent = "Inactive";
+      badgeEl.textContent = "Standby";
       badgeEl.className = "kb-pill kb-pill--muted";
-      platformTagEl.hidden = true;
-      channelEl.textContent = "Not on YouTube or Twitch";
-      summaryEl.textContent = "Open a YouTube or Twitch video to add masks.";
-      toggleActiveBtn.hidden = true;
+      unsupportedCard.hidden = false;
+      statusCard.hidden = true;
       warningEl.hidden = true;
-      newMaskBtn.disabled = true;
-      newMaskBtn.textContent = "Add Mask";
       masksSection.hidden = true;
-      syncTogglesFromSettings(currentSettings, false);
-      syncRoleAndFillControls();
+      togglesSection.hidden = true;
+      peekHintEl.hidden = true;
       return;
     }
 
+    unsupportedCard.hidden = true;
+    statusCard.hidden = false;
+    masksSection.hidden = false;
+    togglesSection.hidden = false;
+    peekHintEl.hidden = false;
+
     currentSettings = status.settings;
-    if (selectedFill !== "blur") {
-      selectedFill = toFillChoice(status.defaultMaskStyle, status.defaultSolidVariant);
+    syncChannelRuleControl(status);
+    const canvasDegraded = status.canvasReadback !== "ok";
+    syncTogglesFromSettings(
+      status.settings,
+      status.platform === "youtube" && !status.isEmbed,
+      canvasDegraded,
+    );
+    warningEl.hidden = !canvasDegraded;
+    if (status.canvasReadback === "randomized") {
+      warningEl.textContent =
+        "Privacy shields blocked pixel readback. Auto-detect paused; using manual Slate masks.";
+    } else if (status.canvasReadback === "tainted") {
+      warningEl.textContent =
+        "Protected stream blocked pixel readback. Auto-detect paused; using manual Slate masks.";
     }
-    syncRoleAndFillControls();
-    syncTogglesFromSettings(status.settings, status.platform === "youtube" && !status.isEmbed);
-    warningEl.hidden = status.canvasReadback === "ok";
 
     platformTagEl.hidden = false;
     platformTagEl.textContent = status.isEmbed
@@ -392,8 +450,8 @@ export async function initPopupView(): Promise<void> {
       summaryEl.textContent = "Disabled on /shorts/*.";
       toggleActiveBtn.hidden = true;
       newMaskBtn.disabled = true;
-      newMaskBtn.textContent = "Add Mask";
-      masksSection.hidden = true;
+      newMaskBtn.textContent = "+ Add Mask";
+      renderMaskList(status, false);
       return;
     }
 
@@ -404,8 +462,8 @@ export async function initPopupView(): Promise<void> {
       summaryEl.textContent = "Open a video or stream to add masks.";
       toggleActiveBtn.hidden = true;
       newMaskBtn.disabled = true;
-      newMaskBtn.textContent = "Add Mask";
-      masksSection.hidden = true;
+      newMaskBtn.textContent = "+ Add Mask";
+      renderMaskList(status, false);
       return;
     }
 
@@ -416,8 +474,8 @@ export async function initPopupView(): Promise<void> {
       summaryEl.textContent = "Masks pause during Picture-in-Picture.";
       toggleActiveBtn.hidden = true;
       newMaskBtn.disabled = true;
-      newMaskBtn.textContent = "Add Mask";
-      renderMaskList(status);
+      newMaskBtn.textContent = "+ Add Mask";
+      renderMaskList(status, true);
       return;
     }
 
@@ -433,17 +491,23 @@ export async function initPopupView(): Promise<void> {
     }
 
     if (status.state === "dormant_non_chess") {
-      badgeEl.textContent = "Dormant";
-      badgeEl.className = "kb-pill kb-pill--dormant";
-      summaryEl.textContent = status.isEmbed
-        ? "Session-only · Click Add Mask or Wake."
-        : "Non-chess video · Smart Auto";
+      if (status.activationReason === "channel_rule_block") {
+        badgeEl.textContent = "Ignored";
+        badgeEl.className = "kb-pill kb-pill--muted";
+        summaryEl.textContent = "Ignored channel · Click Wake for this session";
+      } else {
+        badgeEl.textContent = "Dormant";
+        badgeEl.className = "kb-pill kb-pill--dormant";
+        summaryEl.textContent = status.isEmbed
+          ? "Session-only · Click + Add Mask or Wake."
+          : "Non-chess video · Smart Auto";
+      }
       toggleActiveBtn.hidden = false;
       toggleActiveBtn.textContent = "Wake";
       toggleActiveBtn.setAttribute("aria-label", "Wake KibitzBlock on this video");
       newMaskBtn.disabled = false;
-      newMaskBtn.textContent = "Add Mask";
-      masksSection.hidden = true;
+      newMaskBtn.textContent = "+ Add Mask";
+      renderMaskList(status, false);
       return;
     }
 
@@ -457,8 +521,8 @@ export async function initPopupView(): Promise<void> {
       toggleActiveBtn.textContent = "Wake";
       toggleActiveBtn.setAttribute("aria-label", "Resume KibitzBlock on this channel");
       newMaskBtn.disabled = false;
-      newMaskBtn.textContent = "Add Mask";
-      renderMaskList(status);
+      newMaskBtn.textContent = "+ Add Mask";
+      renderMaskList(status, true);
       return;
     }
 
@@ -472,16 +536,27 @@ export async function initPopupView(): Promise<void> {
     toggleActiveBtn.setAttribute("aria-label", "Pause KibitzBlock on this channel");
 
     const modeHint =
-      status.twitchCategory && status.twitchCategory.toLowerCase() === "chess"
-        ? "Twitch Chess"
-        : status.activationMode === "always_on"
-          ? "Always On"
-          : status.activationMode === "manual_only"
-            ? "Manual Only"
-            : "Smart Auto";
+      status.activationReason === "channel_rule_allow"
+        ? "Always (Channel)"
+        : status.twitchCategory && status.twitchCategory.toLowerCase() === "chess"
+          ? "Twitch Chess"
+          : status.activationMode === "always_on"
+            ? "Always On"
+            : status.activationMode === "manual_only"
+              ? "Manual Only"
+              : "Smart Auto";
 
     if (totalMasks === 0) {
-      summaryEl.textContent = `${modeHint} · No masks yet`;
+      if (status.autoDetectActive) {
+        summaryEl.textContent =
+          status.autoDetectPhase === "hidden"
+            ? `Camera cut · ${modeHint}`
+            : `Scanning · ${modeHint}`;
+      } else {
+        summaryEl.textContent = `${modeHint} · No masks yet`;
+      }
+    } else if (status.autoMaskCount > 0 && status.autoMaskCount === totalMasks) {
+      summaryEl.textContent = `${totalMasks} auto · ${modeHint}`;
     } else if (status.sessionMaskCount > 0 && status.sessionMaskCount === totalMasks) {
       summaryEl.textContent = `${totalMasks} this video · ${modeHint}`;
     } else {
@@ -489,13 +564,13 @@ export async function initPopupView(): Promise<void> {
     }
 
     newMaskBtn.disabled = false;
-    newMaskBtn.textContent = status.selecting ? "Cancel" : "Add Mask";
+    newMaskBtn.textContent = status.selecting ? "Cancel" : "+ Add Mask";
     newMaskBtn.setAttribute(
       "aria-label",
       status.selecting ? "Cancel mask selection" : "Add a new mask on the video",
     );
 
-    renderMaskList(status);
+    renderMaskList(status, true);
   };
 
   const refreshStatus = async (): Promise<void> => {
@@ -521,12 +596,11 @@ export async function initPopupView(): Promise<void> {
       await refreshStatus();
       return;
     }
-    const { style, solidVariant } = fromFillChoice(selectedFill);
     const res = await sendMessageToActiveTab({
       type: "KB_START_SELECTION",
-      role: selectedRole,
-      style,
-      solidVariant,
+      role: "eval",
+      style: currentSettings.defaultMaskStyle,
+      solidVariant: currentSettings.defaultSolidVariant,
     });
     if (res?.ok) {
       window.close();
@@ -552,29 +626,18 @@ export async function initPopupView(): Promise<void> {
     }, 1800);
   });
 
-  for (const radio of roleRadios) {
-    radio.addEventListener("change", () => {
-      if (!radio.checked) return;
-      selectedRole = radio.value as MaskRole;
-      syncRoleAndFillControls();
-    });
-  }
-
-  for (const radio of fillRadios) {
+  for (const radio of channelRuleRadios) {
     radio.addEventListener("change", async () => {
-      if (!radio.checked || radio.disabled) return;
-      selectedFill = radio.value as FillChoice;
-      const { style, solidVariant } = fromFillChoice(selectedFill);
-      if (style !== "blur") {
-        currentSettings = await saveSettings({
-          defaultMaskStyle: style,
-          defaultSolidVariant: solidVariant ?? currentSettings.defaultSolidVariant,
-        });
-        await sendMessageToActiveTab({
-          type: "KB_SET_FILL_STYLE",
-          style,
-          solidVariant,
-        });
+      if (!radio.checked || !currentStatus) return;
+      const rule: ChannelRule | null =
+        radio.value === "allow" ? "allow" : radio.value === "block" ? "block" : null;
+      const res = await sendMessageToActiveTab<ContentResponse>({
+        type: "KB_SET_CHANNEL_RULE",
+        rule,
+      });
+      if (res && res.ok && "status" in res) {
+        renderStatus(res.status);
+      } else {
         await refreshStatus();
       }
     });
@@ -590,6 +653,10 @@ export async function initPopupView(): Promise<void> {
     }
   };
 
+  autoDetectCheckbox.addEventListener("change", () => {
+    void updateQuickToggle({ autoDetectEnabled: autoDetectCheckbox.checked });
+  });
+
   guessCheckbox.addEventListener("change", () => {
     void updateQuickToggle({ guessEvalEnabled: guessCheckbox.checked });
   });
@@ -602,7 +669,6 @@ export async function initPopupView(): Promise<void> {
     void updateQuickToggle({ hideYoutubeProgressBar: ytProgressCheckbox.checked });
   });
 
-  syncRoleAndFillControls();
   syncTogglesFromSettings(currentSettings, false);
   await refreshStatus();
 }

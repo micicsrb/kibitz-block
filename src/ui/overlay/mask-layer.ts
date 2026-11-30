@@ -38,15 +38,14 @@ type MaskLayerSettings = Pick<
 >;
 
 function roleLabel(role: MaskDefinition["role"]): string {
-  if (role === "eval") return "Evaluation bar";
-  if (role === "lines") return "Engine lines";
-  return "Spoiler region";
+  return role === "eval" ? "Evaluation bar" : "Masked region";
 }
 
 export class MaskLayer {
   private container: HTMLDivElement;
   private callbacks: MaskLayerCallbacks;
   private entries = new Map<string, MaskNodeEntry>();
+  private closingEntries = new Map<string, MaskNodeEntry>();
   private masks: MaskDefinition[] = [];
   private contentRect: PixelRect | null = null;
   private settings: MaskLayerSettings = {
@@ -58,6 +57,7 @@ export class MaskLayer {
   };
   private canvasDegraded = false;
   private peeking: ReadonlySet<string> | "all" = new Set();
+  private guessHighlightId: string | null = null;
   private hoveredIds = new Set<string>();
   private proximityHost: HTMLElement | null = null;
   private proximityRafId: number | null = null;
@@ -134,9 +134,50 @@ export class MaskLayer {
     return null;
   }
 
-  setMasks(masks: MaskDefinition[]): void {
+  getMaskCandidates(): Array<{
+    mask: MaskDefinition;
+    cssRect: PixelRect | null;
+    hovered: boolean;
+  }> {
+    const out: Array<{ mask: MaskDefinition; cssRect: PixelRect | null; hovered: boolean }> = [];
+    for (const [id, entry] of this.entries) {
+      out.push({
+        mask: entry.mask,
+        cssRect: entry.cssRect,
+        hovered: this.hoveredIds.has(id),
+      });
+    }
+    return out;
+  }
+
+  getEvalMaskCandidates(): Array<{
+    mask: MaskDefinition;
+    cssRect: PixelRect | null;
+    hovered: boolean;
+  }> {
+    return this.getMaskCandidates().filter((entry) => entry.mask.role === "eval");
+  }
+
+  getLastPointerInHost(): { x: number; y: number } | null {
+    if (!this.lastPointerClient || !this.proximityHost) return null;
+    const hostRect = this.proximityHost.getBoundingClientRect();
+    return {
+      x: this.lastPointerClient.x - hostRect.left,
+      y: this.lastPointerClient.y - hostRect.top,
+    };
+  }
+
+  setMasks(masks: MaskDefinition[], options?: { animateExit?: boolean }): void {
     this.masks = masks;
+    const animateExit = Boolean(options?.animateExit);
     const nextIds = new Set(masks.map((m) => m.id));
+
+    if (!animateExit && this.closingEntries.size > 0) {
+      for (const closing of this.closingEntries.values()) {
+        closing.el.remove();
+      }
+      this.closingEntries.clear();
+    }
 
     for (const [id, entry] of this.entries) {
       if (!nextIds.has(id)) {
@@ -144,13 +185,31 @@ export class MaskLayer {
           this.hoveredIds.delete(id);
           this.callbacks.onMaskHoverChange?.(entry.mask, false);
         }
-        entry.el.remove();
+        entry.el.classList.remove("kb-mask--near");
         this.entries.delete(id);
+
+        if (animateExit) {
+          this.beginMaskFadeOut(id, entry);
+        } else {
+          entry.el.remove();
+        }
       }
     }
 
     for (const mask of masks) {
       let entry = this.entries.get(mask.id);
+      if (!entry) {
+        const reviving = this.closingEntries.get(mask.id);
+        if (reviving) {
+          this.closingEntries.delete(mask.id);
+          reviving.el.removeAttribute("data-closing");
+          reviving.mask = mask;
+          reviving.el.dataset.maskRole = mask.role;
+          this.entries.set(mask.id, reviving);
+          entry = reviving;
+        }
+      }
+
       if (!entry) {
         const el = document.createElement("div");
         el.className = "kb-mask";
@@ -195,6 +254,38 @@ export class MaskLayer {
     this.applyInteractivityAttributes();
     this.applyLayout();
     this.applyPeekClasses();
+    this.applyGuessHighlightClass();
+  }
+
+  private beginMaskFadeOut(id: string, entry: MaskNodeEntry): void {
+    const existingClosing = this.closingEntries.get(id);
+    if (existingClosing && existingClosing !== entry) {
+      existingClosing.el.remove();
+    }
+
+    this.closingEntries.set(id, entry);
+    entry.el.setAttribute("data-closing", "");
+
+    const finishRemoval = (): void => {
+      if (this.closingEntries.get(id) === entry) {
+        this.closingEntries.delete(id);
+        entry.el.remove();
+      }
+    };
+
+    const animations =
+      typeof entry.el.getAnimations === "function" ? entry.el.getAnimations() : [];
+    if (animations.length === 0) {
+      window.setTimeout(finishRemoval, 180);
+      return;
+    }
+
+    void Promise.race([
+      Promise.allSettled(animations.map((a) => a.finished)),
+      new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 240);
+      }),
+    ]).then(finishRemoval);
   }
 
   updateContentRect(contentRect: PixelRect | null): void {
@@ -205,6 +296,12 @@ export class MaskLayer {
   setPeekingState(peeking: ReadonlySet<string> | "all"): void {
     this.peeking = peeking;
     this.applyPeekClasses();
+  }
+
+  setGuessHighlight(maskId: string | null): void {
+    if (this.guessHighlightId === maskId) return;
+    this.guessHighlightId = maskId;
+    this.applyGuessHighlightClass();
   }
 
   invalidateFillCache(): void {
@@ -227,7 +324,8 @@ export class MaskLayer {
 
     for (const entry of this.entries.values()) {
       const effective = resolveEffectiveFill(entry.mask, this.settings, this.canvasDegraded);
-      const desiredKey = `${this.fillEpoch}:${effective.style}:${effective.solidVariant}:${entry.mask.rect.x},${entry.mask.rect.y},${entry.mask.rect.w},${entry.mask.rect.h}`;
+      const boardSide = entry.mask.boardSide ?? "auto";
+      const desiredKey = `${this.fillEpoch}:${effective.style}:${effective.solidVariant}:${boardSide}:${entry.mask.rect.x},${entry.mask.rect.y},${entry.mask.rect.w},${entry.mask.rect.h}`;
 
       if (!forceResample && entry.fillKey === desiredKey) {
         continue;
@@ -257,7 +355,7 @@ export class MaskLayer {
           continue;
         }
 
-        const rimResult = computeRimFill(sharedFrame, entry.mask.rect);
+        const rimResult = computeRimFill(sharedFrame, entry.mask.rect, { boardSide });
         this.applyRimFillResult(entry, rimResult);
         entry.fillKey = desiredKey;
       }
@@ -275,6 +373,10 @@ export class MaskLayer {
       entry.el.remove();
     }
     this.entries.clear();
+    for (const entry of this.closingEntries.values()) {
+      entry.el.remove();
+    }
+    this.closingEntries.clear();
   }
 
   private applyInteractivityAttributes(): void {
@@ -320,6 +422,12 @@ export class MaskLayer {
     for (const [id, entry] of this.entries) {
       const isPeeking = this.peeking === "all" || this.peeking.has(id);
       entry.el.classList.toggle("kb-mask--peeking", isPeeking);
+    }
+  }
+
+  private applyGuessHighlightClass(): void {
+    for (const [id, entry] of this.entries) {
+      entry.el.classList.toggle("kb-mask--guess-target", this.guessHighlightId === id);
     }
   }
 
@@ -377,8 +485,8 @@ export class MaskLayer {
   }
 
   private handlePointerMove = (event: PointerEvent): void => {
-    if (this.selectionModeActive || this.settings.streamerMode || this.entries.size === 0) return;
     this.lastPointerClient = { x: event.clientX, y: event.clientY };
+    if (this.selectionModeActive || this.settings.streamerMode || this.entries.size === 0) return;
     if (this.proximityRafId !== null) return;
     this.proximityRafId = window.requestAnimationFrame(() => {
       this.proximityRafId = null;

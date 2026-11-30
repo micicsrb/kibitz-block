@@ -26,6 +26,9 @@ export type SolidColorVariant = "slate" | "black";
 /** Global extension activation behavior. */
 export type ActivationMode = "smart_auto" | "always_on" | "manual_only";
 
+/** Per-channel persistent activation rule ("allow" = Always, "block" = Ignore). */
+export type ChannelRule = "allow" | "block";
+
 /** 5-step chess evaluation symbols ordered from White winning (0) to Black winning (4). */
 export type EvalSymbol = "+-" | "±" | "=" | "∓" | "-+";
 
@@ -79,6 +82,14 @@ export interface MaskDefinition {
   solidVariant?: SolidColorVariant;
   /** Optional short human-readable label (e.g. "Eval Bar", "Engine Lines"). */
   label?: string;
+  /**
+   * Optional per-mask verification mode for role === "eval" masks:
+   * - "verified": verify bar/board structure live so camera cuts fade out automatically.
+   * - "static": always render when active (always enforced for non-eval masks).
+   */
+  verificationMode?: "verified" | "static";
+  /** Optional known adjacent chessboard side ("left" | "right") for fast ROI verification & rim sampling. */
+  boardSide?: "left" | "right";
 }
 
 /**
@@ -161,6 +172,8 @@ export interface UserSettings {
   enabled: boolean;
   /** Dormancy / detection policy ("smart_auto" by default). */
   activationMode: ActivationMode;
+  /** Automatically detect and track vertical chess evaluation bars (default true). */
+  autoDetectEnabled: boolean;
   /** Default mask fill style for newly created or auto-detected eval masks ("sampled" = Auto). */
   defaultMaskStyle: MaskFillStyle;
   /** Preferred solid shade when style is "solid" or when readback degrades ("slate" default). */
@@ -169,6 +182,8 @@ export interface UserSettings {
   peekKey: string;
   /** Click-to-peek reveal duration in milliseconds (default 3000). */
   peekDurationMs: number;
+  /** On multi-board streams, holding/pressing peekKey targets only the hovered board's eval bar (default true). */
+  peekHoveredBoardOnly: boolean;
   /** Opt-in hover-to-peek toggle (default false). */
   hoverPeekEnabled: boolean;
   /** Hover dwell delay in milliseconds before peeking when hoverPeekEnabled is true (default 300). */
@@ -179,6 +194,25 @@ export interface UserSettings {
   streamerMode: boolean;
   /** Hides YouTube scrubber progress bar, chapter markers, and video duration (default false). */
   hideYoutubeProgressBar: boolean;
+  /** Persistent per-channel allowlist/blocklist keyed by "<platform>:<canonicalChannelId>". */
+  channelRules: Record<string, ChannelRule>;
+}
+
+/** Single auto-detected eval bar ROI cached per channel in storage.local. */
+export interface CachedRoiEntry {
+  rect: NormalizedRect;
+  boardSide: "left" | "right";
+  aspectRatio?: number;
+  lastVerifiedAt: number;
+}
+
+/** Per-channel auto-detected ROI cache record stored strictly in storage.local (`cache:v1:<platform>:<channelId>`). */
+export interface CachedChannelRois {
+  schemaVersion: 1;
+  platform: PlatformId;
+  channelId: string;
+  rois: CachedRoiEntry[];
+  lastAccessedAt: number;
 }
 
 /** Plain RGBA frame buffer passed into pure sampling and CV functions. */

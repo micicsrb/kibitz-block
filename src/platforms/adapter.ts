@@ -17,6 +17,8 @@ export interface PageMetadata {
   title: string | null;
   /** Live Twitch stream/VOD game category (e.g. "Chess"), null on non-Twitch platforms. */
   twitchCategory: string | null;
+  /** Optional read-only channel hint from embed query parameters (never persisted on embeds). */
+  embedChannelHint?: string | null;
 }
 
 export interface PlatformAdapter {

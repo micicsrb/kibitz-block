@@ -29,7 +29,14 @@
       </header>
 
       <main class="kb-main">
-        <section class="kb-status-card" aria-label="Current page status">
+        <section id="kb-unsupported-card" class="kb-unsupported-card" hidden>
+          <p class="kb-unsupported-title">Works on YouTube &amp; Twitch</p>
+          <button id="kb-unsupported-options" type="button" class="kb-btn kb-btn--primary">
+            Open Options
+          </button>
+        </section>
+
+        <section id="kb-status-card" class="kb-status-card" aria-label="Current page status">
           <div class="kb-status-top">
             <div class="kb-status-meta">
               <div class="kb-channel-row">
@@ -42,122 +49,171 @@
               Pause
             </button>
           </div>
+          <div id="kb-channel-rule-row" class="kb-channel-rule-row" hidden>
+            <span class="kb-rule-label">Rule</span>
+            <div
+              class="kb-seg-track"
+              role="radiogroup"
+              aria-label="Channel activation rule"
+            >
+              <label class="kb-seg-option" for="kb-rule-auto">
+                <input id="kb-rule-auto" type="radio" name="channel-rule" value="auto" checked />
+                <span>Auto</span>
+              </label>
+              <label class="kb-seg-option" for="kb-rule-allow">
+                <input id="kb-rule-allow" type="radio" name="channel-rule" value="allow" />
+                <span>Always</span>
+              </label>
+              <label class="kb-seg-option" for="kb-rule-block">
+                <input id="kb-rule-block" type="radio" name="channel-rule" value="block" />
+                <span>Ignore</span>
+              </label>
+            </div>
+          </div>
         </section>
 
         <p id="kb-canvas-warning" class="kb-warning" role="status" hidden>
-          Canvas readback blocked by privacy shields. Using Slate masks.
+          Privacy shields blocked pixel readback. Auto-detect paused; using manual Slate masks.
         </p>
 
-        <section class="kb-panel">
-          <fieldset class="kb-fieldset">
-            <legend class="kb-legend">Role</legend>
-            <div class="kb-seg-3">
-              <label class="kb-radio-card" for="kb-role-eval">
-                <input id="kb-role-eval" type="radio" name="mask-role" value="eval" checked />
-                <span>Eval</span>
-              </label>
-              <label class="kb-radio-card" for="kb-role-lines">
-                <input id="kb-role-lines" type="radio" name="mask-role" value="lines" />
-                <span>Lines</span>
-              </label>
-              <label class="kb-radio-card" for="kb-role-custom">
-                <input id="kb-role-custom" type="radio" name="mask-role" value="custom" />
-                <span>Custom</span>
-              </label>
-            </div>
-          </fieldset>
-
-          <fieldset class="kb-fieldset">
-            <legend class="kb-legend">Style</legend>
-            <div class="kb-seg-4">
-              <label class="kb-radio-card" for="kb-fill-auto">
-                <input id="kb-fill-auto" type="radio" name="fill-style" value="auto" checked />
-                <span>Auto</span>
-              </label>
-              <label class="kb-radio-card" for="kb-fill-slate">
-                <input id="kb-fill-slate" type="radio" name="fill-style" value="slate" />
-                <span>Slate</span>
-              </label>
-              <label class="kb-radio-card" for="kb-fill-black">
-                <input id="kb-fill-black" type="radio" name="fill-style" value="black" />
-                <span>Black</span>
-              </label>
-              <label class="kb-radio-card" for="kb-fill-blur" id="kb-fill-blur-card">
-                <input id="kb-fill-blur" type="radio" name="fill-style" value="blur" disabled />
-                <span>Blur</span>
-              </label>
-            </div>
-          </fieldset>
-
-          <button id="kb-new-mask" type="button" class="kb-btn kb-btn--primary" disabled>
-            Add Mask
-          </button>
-        </section>
-
-        <section id="kb-masks-section" class="kb-panel" hidden>
+        <section id="kb-masks-section" class="kb-panel" aria-label="Masks">
           <div class="kb-panel-header">
-            <h2 class="kb-section-title">Active Masks</h2>
+            <h2 class="kb-section-title">Masks</h2>
             <span id="kb-copy-feedback" class="kb-inline-status" role="status" aria-live="polite"></span>
           </div>
-          <ul id="kb-mask-list" class="kb-mask-list"></ul>
-          <div class="kb-row-actions">
+          <ul id="kb-mask-list" class="kb-mask-list" hidden></ul>
+          <div class="kb-masks-actions">
+            <button id="kb-new-mask" type="button" class="kb-btn kb-btn--primary" disabled>
+              + Add Mask
+            </button>
             <button
               id="kb-copy-share"
               type="button"
               class="kb-btn kb-btn--secondary"
               aria-label="Copy Share Code for active masks"
+              hidden
             >
               Copy Code
             </button>
             <button
               id="kb-clear-masks"
               type="button"
-              class="kb-btn kb-btn--danger"
+              class="kb-btn kb-btn--ghost-danger"
               aria-label="Clear all active masks"
+              hidden
             >
-              Clear All
+              Clear
             </button>
           </div>
         </section>
 
-        <section class="kb-toggles" aria-label="Quick toggles">
-          <div class="kb-toggle-row">
-            <input id="kb-toggle-guess" type="checkbox" class="kb-checkbox" />
-            <label for="kb-toggle-guess" class="kb-toggle-label">
-              <span>Guess the Eval</span>
-              <span class="kb-toggle-hint">5-step picker</span>
-            </label>
-          </div>
-          <div class="kb-toggle-row">
-            <input id="kb-toggle-streamer" type="checkbox" class="kb-checkbox" />
-            <label for="kb-toggle-streamer" class="kb-toggle-label">
-              <span>Streamer Mode</span>
-              <span class="kb-toggle-hint">Hide outlines &amp; peek UI</span>
-            </label>
-          </div>
-          <div id="kb-yt-progress-row" class="kb-toggle-row" hidden>
-            <input id="kb-toggle-yt-progress" type="checkbox" class="kb-checkbox" />
-            <label for="kb-toggle-yt-progress" class="kb-toggle-label">
-              <span>Hide Progress Bar</span>
-              <span class="kb-toggle-hint">Scrubber &amp; duration</span>
-            </label>
-          </div>
+        <section id="kb-toggles-section" class="kb-toggles" aria-label="Quick toggles">
+          <label
+            id="kb-autodetect-row"
+            for="kb-toggle-autodetect"
+            class="kb-toggle-cell"
+            title="Automatically detect vertical eval bars locally"
+          >
+            <input
+              id="kb-toggle-autodetect"
+              type="checkbox"
+              class="kb-checkbox"
+              aria-label="Auto-Detect: automatically find vertical eval bars"
+            />
+            <span>Auto-Detect</span>
+          </label>
+          <label
+            for="kb-toggle-guess"
+            class="kb-toggle-cell"
+            title="Show 5-step Guess-the-Eval picker before revealing eval bars"
+          >
+            <input
+              id="kb-toggle-guess"
+              type="checkbox"
+              class="kb-checkbox"
+              aria-label="Guess the Eval: 5-step picker on eval peek"
+            />
+            <span>Guess the Eval</span>
+          </label>
+          <label
+            for="kb-toggle-streamer"
+            class="kb-toggle-cell"
+            title="Hide hover outlines, peek cursors, and overlay UI for OBS or coaching"
+          >
+            <input
+              id="kb-toggle-streamer"
+              type="checkbox"
+              class="kb-checkbox"
+              aria-label="Streamer Mode: hide outlines and peek UI"
+            />
+            <span>Streamer Mode</span>
+          </label>
+          <label
+            id="kb-yt-progress-row"
+            for="kb-toggle-yt-progress"
+            class="kb-toggle-cell"
+            title="Hide YouTube scrubber progress bar, chapters, and video duration"
+            hidden
+          >
+            <input
+              id="kb-toggle-yt-progress"
+              type="checkbox"
+              class="kb-checkbox"
+              aria-label="Hide Progress Bar: hide YouTube scrubber and duration"
+            />
+            <span>Hide Progress</span>
+          </label>
         </section>
+
+        <div id="kb-peek-hint" class="kb-peek-hint">
+          Press <kbd id="kb-peek-key-kbd">E</kbd> or click mask to peek
+        </div>
       </main>
 
       <footer class="kb-footer">
-        <div id="kb-peek-hint" class="kb-peek-hint">
-          Eval hidden. Hold <kbd id="kb-peek-key-kbd">E</kbd> or click to peek.
-        </div>
-        <nav class="kb-footer-links" aria-label="Project links">
-          <button id="kb-footer-options" type="button" class="kb-link-btn">Options</button>
-          <span aria-hidden="true">·</span>
-          <a id="kb-link-github" target="_blank" rel="noopener noreferrer">GitHub</a>
-          <span aria-hidden="true">·</span>
-          <a id="kb-link-kofi" target="_blank" rel="noopener noreferrer">Ko-fi</a>
-          <span aria-hidden="true">·</span>
-          <a id="kb-link-sponsors" target="_blank" rel="noopener noreferrer">Sponsors</a>
-        </nav>
+        <a
+          id="kb-link-github"
+          class="kb-footer-github"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Open KibitzBlock on GitHub"
+        >
+          <svg
+            class="kb-footer-icon"
+            viewBox="0 0 16 16"
+            width="14"
+            height="14"
+            fill="currentColor"
+            aria-hidden="true"
+          >
+            <path
+              d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"
+            />
+          </svg>
+          <span>GitHub</span>
+        </a>
+
+        <a
+          id="kb-link-kofi"
+          class="kb-support-pill"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Support KibitzBlock on Ko-fi"
+        >
+          <svg
+            class="kb-footer-icon"
+            viewBox="0 0 16 16"
+            width="13"
+            height="13"
+            fill="currentColor"
+            aria-hidden="true"
+          >
+            <path
+              d="M8 14.25s-5.5-3.35-5.5-7.45A3.3 3.3 0 015.8 3.5c1.05 0 1.82.55 2.2 1.28.38-.73 1.15-1.28 2.2-1.28a3.3 3.3 0 013.3 3.3c0 4.1-5.5 7.45-5.5 7.45z"
+            />
+          </svg>
+          <span>Support</span>
+        </a>
       </footer>
     </div>
   </body>

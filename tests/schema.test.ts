@@ -7,14 +7,21 @@ import { describe, expect, it } from "vitest";
 import {
   canonicalizeTwitchChannelId,
   canonicalizeYoutubeChannelId,
+  createCachedRoiKey,
   createChannelPresetKey,
+  createChannelRuleKey,
   DEFAULT_USER_SETTINGS,
+  getChannelRule,
+  normalizeCachedChannelRois,
   normalizeChannelPreset,
+  normalizeChannelRules,
   normalizeMaskDefinition,
   normalizeRecordedPeekKey,
   normalizeUserSettings,
+  parseChannelRuleKey,
   resolveEffectiveFill,
   sanitizeMaskStyle,
+  updateChannelRules,
   updateMaskDefinition,
 } from "../src/core/presets/schema.js";
 
@@ -204,5 +211,137 @@ describe("presets schema v1", () => {
     expect(solidBlack?.solidVariant).toBe("black");
     const backToAuto = updateMaskDefinition(solidBlack!, { style: "sampled" });
     expect(backToAuto?.solidVariant).toBeUndefined();
+  });
+
+  it("migrates legacy Schema v1 UserSettings without autoDetectEnabled to default true", () => {
+    const legacyStage2Settings = {
+      schemaVersion: 1,
+      enabled: true,
+      activationMode: "smart_auto",
+      defaultMaskStyle: "sampled",
+      defaultSolidVariant: "slate",
+      peekKey: "q",
+      peekDurationMs: 4000,
+      hoverPeekEnabled: true,
+      hoverPeekDelayMs: 250,
+      guessEvalEnabled: true,
+      streamerMode: false,
+      hideYoutubeProgressBar: true,
+    };
+
+    const migrated = normalizeUserSettings(legacyStage2Settings);
+    expect(migrated.schemaVersion).toBe(1);
+    expect(migrated.autoDetectEnabled).toBe(true);
+    expect(migrated.peekHoveredBoardOnly).toBe(true);
+    expect(migrated.peekKey).toBe("q");
+    expect(migrated.guessEvalEnabled).toBe(true);
+
+    const disabledAuto = normalizeUserSettings({
+      ...legacyStage2Settings,
+      autoDetectEnabled: false,
+      peekHoveredBoardOnly: false,
+    });
+    expect(disabledAuto.autoDetectEnabled).toBe(false);
+    expect(disabledAuto.peekHoveredBoardOnly).toBe(false);
+  });
+
+  it("preserves backward compatibility for legacy 'lines' and 'custom' mask roles in Schema v1", () => {
+    const preset = normalizeChannelPreset({
+      schemaVersion: 1,
+      platform: "twitch",
+      channelId: "gmhikaru",
+      updatedAt: 1700000000000,
+      variants: [
+        {
+          id: "v1",
+          name: "Multi",
+          masks: [
+            { id: "m1", rect: { x: 0.02, y: 0.08, w: 0.02, h: 0.8 }, role: "eval", style: "sampled" },
+            { id: "m2", rect: { x: 0.7, y: 0.1, w: 0.25, h: 0.2 }, role: "lines", style: "blur" },
+            { id: "m3", rect: { x: 0.7, y: 0.35, w: 0.25, h: 0.15 }, role: "custom", style: "blur" },
+          ],
+        },
+      ],
+    });
+    expect(preset?.variants[0]?.masks.map((m) => m.role)).toEqual(["eval", "lines", "custom"]);
+    expect(preset?.variants[0]?.masks.map((m) => m.style)).toEqual(["sampled", "blur", "blur"]);
+  });
+
+  it("normalizes CachedChannelRois records and cache keys cleanly", () => {
+    expect(createCachedRoiKey("youtube", "@gothamchess")).toBe("cache:v1:youtube:@gothamchess");
+    expect(createCachedRoiKey("twitch", "gmhikaru")).toBe("cache:v1:twitch:gmhikaru");
+
+    const normalized = normalizeCachedChannelRois({
+      schemaVersion: 1,
+      platform: "youtube",
+      channelId: "/@GothamChess",
+      lastAccessedAt: 1700000005000,
+      rois: [
+        {
+          rect: { x: 0.00681, y: 0.00754, w: 0.02401, h: 0.98392 },
+          boardSide: "right",
+          aspectRatio: 1.777777,
+          lastVerifiedAt: 1700000005000,
+        },
+      ],
+    });
+
+    expect(normalized).toEqual({
+      schemaVersion: 1,
+      platform: "youtube",
+      channelId: "@gothamchess",
+      lastAccessedAt: 1700000005000,
+      rois: [
+        {
+          rect: { x: 0.0068, y: 0.0075, w: 0.024, h: 0.9839 },
+          boardSide: "right",
+          aspectRatio: 1.7778,
+          lastVerifiedAt: 1700000005000,
+        },
+      ],
+    });
+
+    expect(normalizeCachedChannelRois({ ...normalized, schemaVersion: 2 })).toBeNull();
+    expect(normalizeCachedChannelRois({ ...normalized, rois: [] })).toBeNull();
+  });
+
+  it("normalizes, canonicalizes, caps, and updates channelRules backward-compatibly", () => {
+    expect(createChannelRuleKey("youtube", "/@GothamChess")).toBe("youtube:@gothamchess");
+    expect(createChannelRuleKey("twitch", "GMHikaru")).toBe("twitch:gmhikaru");
+    expect(parseChannelRuleKey("youtube:@GothamChess")).toEqual({
+      platform: "youtube",
+      channelId: "@gothamchess",
+      key: "youtube:@gothamchess",
+    });
+
+    // Legacy UserSettings without channelRules migrates to {}.
+    const migrated = normalizeUserSettings({ schemaVersion: 1, enabled: true });
+    expect(migrated.channelRules).toEqual({});
+
+    // Invalid keys/values are pruned; valid keys canonicalized and capped to maxRules.
+    const normalized = normalizeChannelRules(
+      {
+        "youtube:/@ChanOne": "allow",
+        "twitch:ChanTwo": "block",
+        "twitch:ChanThree": "allow",
+        "badplatform:foo": "allow",
+        "twitch:settings": "block",
+        "youtube:@invalidval": "maybe",
+      },
+      2,
+    );
+    expect(normalized).toEqual({
+      "twitch:chantwo": "block",
+      "twitch:chanthree": "allow",
+    });
+
+    // updateChannelRules sets, switches, and removes cleanly.
+    let rules = updateChannelRules({}, "youtube", "@GothamChess", "allow");
+    expect(getChannelRule(rules, "youtube", "@gothamchess")).toBe("allow");
+    rules = updateChannelRules(rules, "youtube", "@gothamchess", "block");
+    expect(getChannelRule(rules, "youtube", "@gothamchess")).toBe("block");
+    rules = updateChannelRules(rules, "youtube", "@gothamchess", null);
+    expect(getChannelRule(rules, "youtube", "@gothamchess")).toBeNull();
+    expect(rules).toEqual({});
   });
 });

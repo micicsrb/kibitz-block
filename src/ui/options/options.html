@@ -32,6 +32,14 @@
             </label>
           </div>
 
+          <div class="kb-check-row">
+            <input id="opt-auto-detect" type="checkbox" name="autoDetectEnabled" class="kb-checkbox" />
+            <label for="opt-auto-detect" class="kb-check-label">
+              <strong>Auto-Detect Eval Bars</strong>
+              <span>Automatically find vertical eval bars and fade masks out during camera cuts (runs locally)</span>
+            </label>
+          </div>
+
           <fieldset class="kb-fieldset">
             <legend class="kb-legend">Activation Mode</legend>
             <div class="kb-radio-stack">
@@ -39,7 +47,7 @@
                 <input id="opt-mode-smart" type="radio" name="activationMode" value="smart_auto" />
                 <label for="opt-mode-smart">
                   <strong>Smart Auto</strong>
-                  <span>Stays completely dormant on non-chess videos; activates on Twitch Chess, chess titles/channels, and channels with saved presets.</span>
+                  <span>Stays completely dormant on non-chess videos; activates on Twitch Chess, chess titles/channels, bundled channels, and saved presets.</span>
                 </label>
               </div>
               <div class="kb-radio-row">
@@ -62,7 +70,7 @@
           <fieldset class="kb-fieldset">
             <legend class="kb-legend">Default Eval Mask Fill Style</legend>
             <p class="kb-hint" id="opt-fill-hint">
-              Frosted Blur is intentionally restricted to non-eval masks (Engine Lines &amp; Custom) so eval ratios never leak.
+              Frosted Blur is restricted to Other masks (engine lines or custom boxes) so eval ratios never leak.
             </p>
             <div class="kb-radio-grid">
               <label class="kb-choice-card" for="opt-fill-auto">
@@ -128,6 +136,14 @@
           </div>
 
           <div class="kb-check-row">
+            <input id="opt-peek-hovered-board" type="checkbox" name="peekHoveredBoardOnly" class="kb-checkbox" />
+            <label for="opt-peek-hovered-board" class="kb-check-label">
+              <strong>Peek hovered board only</strong>
+              <span>Multi-board streams: E targets hovered board</span>
+            </label>
+          </div>
+
+          <div class="kb-check-row">
             <input id="opt-hover-peek" type="checkbox" name="hoverPeekEnabled" class="kb-checkbox" />
             <label for="opt-hover-peek" class="kb-check-label">
               <strong>Hover-to-Peek (opt-in)</strong>
@@ -179,6 +195,20 @@
               <span>Hides scrubber bar, chapters, preview thumbnails, and duration while keeping playback controls usable</span>
             </label>
           </div>
+        </section>
+
+        <section class="kb-card">
+          <div class="kb-presets-header">
+            <h2 class="kb-card-title">Channel Rules</h2>
+            <span id="kb-rules-count" class="kb-hint">0 rules</span>
+          </div>
+          <p class="kb-hint">
+            Channel rules override Activation Mode across sessions. Set Always or Ignore from the toolbar popup on any YouTube or Twitch channel.
+          </p>
+          <p id="kb-rules-empty" class="kb-empty-state">
+            No channel rules saved yet.
+          </p>
+          <ul id="kb-rules-list" class="kb-presets-list"></ul>
         </section>
 
         <section class="kb-card">

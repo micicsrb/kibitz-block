@@ -4,7 +4,12 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { computeRectIou, verifyEvalRoi } from "../src/core/cv/eval-detector.js";
+import { computeRectIou, verifyEvalRoi, verifyEvalRois } from "../src/core/cv/eval-detector.js";
+import {
+  analyzeSceneChangeOutsideRects,
+  computeSceneDelta,
+  computeSceneSignature,
+} from "../src/core/cv/features.js";
 import {
   createFrame,
   drawChessboard,
@@ -51,7 +56,10 @@ describe("verifyEvalRoi", () => {
     expect(res.confidence).toBeGreaterThanOrEqual(0.75);
     expect(res.refinedRect).toBeDefined();
     expect(computeRectIou(res.refinedRect!, gt)).toBeGreaterThanOrEqual(0.85);
-    expect(res.refinedRect!.x + res.refinedRect!.w).toBeLessThanOrEqual(boardX / frame.width + 1e-6);
+    // Flush seam extends ~0.0009 across boardX to cover YUV 4:2:0 chroma bleed without touching rank digits.
+    const boardLeftNorm = boardX / frame.width;
+    expect(res.refinedRect!.x + res.refinedRect!.w).toBeGreaterThanOrEqual(boardLeftNorm + 0.0005);
+    expect(res.refinedRect!.x + res.refinedRect!.w).toBeLessThanOrEqual(boardLeftNorm + 0.0014);
   });
 
   it("verifies a right-side Lichess ROI with explicit boardSide='left' and rejects wrong boardSide", () => {
@@ -169,5 +177,54 @@ describe("verifyEvalRoi", () => {
       h: size / 270,
     };
     expect(verifyEvalRoi(frame, gutterRoi).present).toBe(false);
+  });
+
+  it("batch-verifies multiple candidate ROIs with a shared GrayFrame and detects scene deltas", () => {
+    const frame = createFrame(480, 270, [24, 26, 32]);
+    drawChessboard(frame, {
+      x: 128,
+      y: 28,
+      size: 208,
+      lightSquare: [238, 238, 210],
+      darkSquare: [118, 150, 86],
+      withPieces: true,
+    });
+    const gt = drawEvalBar(frame, {
+      x: 118,
+      y: 28,
+      width: 10,
+      height: 208,
+      topColor: [64, 61, 57],
+      bottomColor: [255, 255, 255],
+      splitFrac: 0.45,
+    });
+
+    const missRoi = { x: 0.02, y: 0.1, w: 0.02, h: 0.75 };
+    const results = verifyEvalRois(frame, [
+      { rect: missRoi, boardSide: "right" },
+      { rect: gt, boardSide: "right" },
+    ]);
+
+    expect(results).toHaveLength(2);
+    expect(results[0]?.present).toBe(false);
+    expect(results[1]?.present).toBe(true);
+    expect(results[1]?.boardSide).toBe("right");
+
+    const sigA = computeSceneSignature(frame);
+    const sigSame = computeSceneSignature(frame);
+    expect(computeSceneDelta(sigA, sigSame)).toBe(0);
+
+    const brightCut = createFrame(480, 270, [215, 195, 175]);
+    const sigCut = computeSceneSignature(brightCut);
+    expect(computeSceneDelta(sigA, sigCut)).toBeGreaterThan(50);
+
+    // A localized LIVE BOARD pop-in outside locked masks triggers outside scene-change cells,
+    // while changes strictly inside an already-locked eval bar are ignored.
+    const withPopIn = createFrame(480, 270, [24, 26, 32]);
+    withPopIn.data.set(frame.data);
+    fillRect(withPopIn, 330, 120, 140, 140, [235, 235, 215]);
+    const sigPop = computeSceneSignature(withPopIn);
+    const outside = analyzeSceneChangeOutsideRects(sigA, sigPop, [gt]);
+    expect(outside.changedCells).toBeGreaterThanOrEqual(4);
   });
 });
