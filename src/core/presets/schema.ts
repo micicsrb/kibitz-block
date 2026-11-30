@@ -166,6 +166,10 @@ export function normalizeMaskDefinition(
     normalized.verificationMode = "static";
   }
 
+  if (input.hidden === true) {
+    normalized.hidden = true;
+  }
+
   return normalized;
 }
 
@@ -776,6 +780,7 @@ export function createMaskDefinition(
     label?: string;
     verificationMode?: "verified" | "static";
     boardSide?: "left" | "right";
+    hidden?: boolean;
   },
 ): MaskDefinition | null {
   const normalizedRect = normalizeRect(rect);
@@ -808,11 +813,14 @@ export function createMaskDefinition(
   } else if (options?.verificationMode === "static") {
     mask.verificationMode = "static";
   }
+  if (options?.hidden === true) {
+    mask.hidden = true;
+  }
   return mask;
 }
 
 /**
- * Return a new MaskDefinition with updated role, style, solidVariant, and/or rect.
+ * Return a new MaskDefinition with updated role, style, solidVariant, rect, and/or hidden flag.
  * Strictly enforces the eval non-blur invariant (auto-falling back to "sampled" if a blurred
  * mask is switched to role === "eval").
  */
@@ -826,6 +834,7 @@ export function updateMaskDefinition(
     label?: string;
     verificationMode?: "verified" | "static";
     boardSide?: "left" | "right" | null;
+    hidden?: boolean;
   },
   defaultSolidVariant: SolidColorVariant = "slate",
 ): MaskDefinition | null {
@@ -867,6 +876,11 @@ export function updateMaskDefinition(
     }
   } else if (patch.verificationMode === "static") {
     updated.verificationMode = "static";
+  }
+
+  const nextHidden = patch.hidden !== undefined ? patch.hidden : existing.hidden;
+  if (nextHidden === true) {
+    updated.hidden = true;
   }
 
   return updated;

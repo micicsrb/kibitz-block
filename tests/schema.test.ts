@@ -211,6 +211,54 @@ describe("presets schema v1", () => {
     expect(solidBlack?.solidVariant).toBe("black");
     const backToAuto = updateMaskDefinition(solidBlack!, { style: "sampled" });
     expect(backToAuto?.solidVariant).toBeUndefined();
+
+    // Toggling hidden persists `hidden: true` and omits `hidden` when false/restored.
+    const hiddenMask = updateMaskDefinition(linesMask, { hidden: true });
+    expect(hiddenMask?.hidden).toBe(true);
+    const restoredMask = updateMaskDefinition(hiddenMask!, { hidden: false });
+    expect(restoredMask?.hidden).toBeUndefined();
+  });
+
+  it("normalizes optional hidden flag backward-compatibly in MaskDefinition and ChannelPreset", () => {
+    const legacyMask = normalizeMaskDefinition({
+      id: "m1",
+      rect: { x: 0.04, y: 0.08, w: 0.02, h: 0.8 },
+      role: "eval",
+      style: "sampled",
+    });
+    expect(legacyMask?.hidden).toBeUndefined();
+
+    const explicitlyFalse = normalizeMaskDefinition({
+      id: "m1",
+      rect: { x: 0.04, y: 0.08, w: 0.02, h: 0.8 },
+      role: "eval",
+      style: "sampled",
+      hidden: false,
+    });
+    expect(explicitlyFalse?.hidden).toBeUndefined();
+
+    const presetWithHidden = normalizeChannelPreset({
+      schemaVersion: 1,
+      platform: "youtube",
+      channelId: "@gothamchess",
+      updatedAt: 1700000000000,
+      variants: [
+        {
+          id: "v1",
+          name: "Recap",
+          masks: [
+            {
+              id: "m1",
+              rect: { x: 0.04, y: 0.08, w: 0.02, h: 0.8 },
+              role: "eval",
+              style: "sampled",
+              hidden: true,
+            },
+          ],
+        },
+      ],
+    });
+    expect(presetWithHidden?.variants[0]?.masks[0]?.hidden).toBe(true);
   });
 
   it("migrates legacy Schema v1 UserSettings without autoDetectEnabled to default true", () => {

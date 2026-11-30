@@ -197,4 +197,61 @@ describe("KB1: Preset Share Code codec", () => {
     });
     expect(decodeShareCode(badPlatform).ok).toBe(false);
   });
+
+  it("round-trips optional hidden flag backward-compatibly and rejects non-boolean hidden values", () => {
+    const payload: ShareCodePayload = {
+      schemaVersion: 1,
+      platform: "youtube",
+      channelId: "@gothamchess",
+      variants: [
+        {
+          id: "v1",
+          name: "Hidden Mask",
+          masks: [
+            {
+              id: "m1",
+              rect: { x: 0.04, y: 0.05, w: 0.025, h: 0.85 },
+              role: "eval",
+              style: "sampled",
+              hidden: true,
+            },
+            {
+              id: "m2",
+              rect: { x: 0.72, y: 0.1, w: 0.24, h: 0.18 },
+              role: "lines",
+              style: "blur",
+            },
+          ],
+        },
+      ],
+    };
+
+    const code = encodeShareCode(payload);
+    const decoded = decodeShareCode(code);
+    expect(decoded.ok).toBe(true);
+    if (decoded.ok) {
+      expect(decoded.payload.variants[0]?.masks[0]?.hidden).toBe(true);
+      expect(decoded.payload.variants[0]?.masks[1]?.hidden).toBeUndefined();
+    }
+
+    const badHidden = makeRawKb1({
+      schemaVersion: 1,
+      variants: [
+        {
+          id: "v1",
+          name: "Bad Hidden",
+          masks: [
+            {
+              id: "m1",
+              rect: { x: 0.1, y: 0.1, w: 0.03, h: 0.8 },
+              role: "eval",
+              style: "sampled",
+              hidden: "yes",
+            },
+          ],
+        },
+      ],
+    });
+    expect(decodeShareCode(badHidden).ok).toBe(false);
+  });
 });

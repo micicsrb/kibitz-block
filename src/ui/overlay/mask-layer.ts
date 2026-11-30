@@ -58,6 +58,7 @@ export class MaskLayer {
   private canvasDegraded = false;
   private peeking: ReadonlySet<string> | "all" = new Set();
   private guessHighlightId: string | null = null;
+  private popupHoverHighlightId: string | null = null;
   private hoveredIds = new Set<string>();
   private proximityHost: HTMLElement | null = null;
   private proximityRafId: number | null = null;
@@ -304,6 +305,12 @@ export class MaskLayer {
     this.applyGuessHighlightClass();
   }
 
+  setPopupHoverHighlight(maskId: string | null): void {
+    if (this.popupHoverHighlightId === maskId) return;
+    this.popupHoverHighlightId = maskId;
+    this.applyGuessHighlightClass();
+  }
+
   invalidateFillCache(): void {
     this.fillEpoch += 1;
     for (const entry of this.entries.values()) {
@@ -428,6 +435,10 @@ export class MaskLayer {
   private applyGuessHighlightClass(): void {
     for (const [id, entry] of this.entries) {
       entry.el.classList.toggle("kb-mask--guess-target", this.guessHighlightId === id);
+      entry.el.classList.toggle(
+        "kb-mask--popup-hover",
+        this.popupHoverHighlightId === id && this.guessHighlightId !== id,
+      );
     }
   }
 

@@ -331,6 +331,15 @@ function validateStrictMask(
     }
   }
 
+  if (input.hidden !== undefined) {
+    if (typeof input.hidden !== "boolean") {
+      return { ok: false, error: `${path}.hidden must be a boolean.` };
+    }
+    if (input.hidden === true) {
+      mask.hidden = true;
+    }
+  }
+
   return { ok: true, mask };
 }
 

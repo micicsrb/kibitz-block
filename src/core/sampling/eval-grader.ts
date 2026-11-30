@@ -1,5 +1,6 @@
 /**
- * Stateless 5-step local Guess-the-Eval pixel-ratio grader (`+-`, `±`, `=`, `∓`, `-+`).
+ * Stateless 5-step local Guess-the-Eval grader (`+-`, `±`, `=`, `∓`, `-+`) using cap-excluded
+ * bimodal split-row measurement (immune to bright/dark score digits inside top/bottom 12% caps).
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  *
  * ZERO browser, WebExtension, or DOM references permitted in src/core/.
@@ -15,9 +16,9 @@ export type EvalGrade = "exact" | "near" | "far" | "ungraded";
 export type EvalOutlineTone = "green" | "amber" | "red" | "neutral";
 
 export interface EvalRatioMeasurement {
-  /** White pixel proportion w in [0, 1] among classified neutral white/dark pixels. */
+  /** White proportion w in [0, 1] measured from the cap-free bimodal split (or uniform polarity). */
   whiteRatio: number;
-  /** Fraction of inner-core bar pixels matching neutral white or dark colors in [0, 1]. */
+  /** Fraction of cap-free inner-core bar pixels matching neutral white or dark colors in [0, 1]. */
   confidence: number;
   whitePixels: number;
   darkPixels: number;
@@ -40,7 +41,7 @@ export interface EvalGradeResult {
 }
 
 export interface EvalGraderOptions {
-  /** Minimum fraction of neutral white+dark pixels inside the bar core required to grade (default 0.65). */
+  /** Minimum fraction of neutral white+dark pixels inside the cap-free bar core required to grade (default 0.65). */
   minConfidence?: number;
   /** Maximum RGB channel spread (max - min) allowed for neutral white/dark pixels (default 52). */
   maxChroma?: number;
@@ -53,35 +54,41 @@ export interface EvalGraderOptions {
 const DEFAULT_PEEK_DURATION_MS = 3000;
 const FAR_EXTRA_DURATION_MS = 1500;
 const MIN_CORE_PIXELS = 8;
+/** Exclude top & bottom 12% score-text caps ("0.6", "-M1", "+3.48") from polarity/split fitting. */
+const CAP_EXCLUSION_FRAC = 0.12;
+/** Treat clean interior as decisive uniform when >= 96% of neutral pixels share one polarity. */
+const UNIFORM_POLARITY_FRAC = 0.96;
 
 /**
- * Map a white-vs-dark pixel proportion w in [0, 1] to its canonical 5-step eval bucket:
- * - `+-` (0): w >= 0.72
- * - `±`  (1): 0.57 <= w < 0.72
- * - `=`  (2): 0.43 < w < 0.57
- * - `∓`  (3): 0.28 < w <= 0.43
- * - `-+` (4): w <= 0.28
+ * Map a white-vs-dark proportion w in [0, 1] to its 5-step eval bucket matching real
+ * Chess.com and Lichess eval bar curves:
+ * - `+-` (0): w >= 0.68
+ * - `±`  (1): 0.54 < w < 0.68
+ * - `=`  (2): 0.46 <= w <= 0.54
+ * - `∓`  (3): 0.32 < w < 0.46
+ * - `-+` (4): w <= 0.32
  */
 export function whiteRatioToEvalBucket(w: number): { symbol: EvalSymbol; index: number } {
   const clamped = clamp(w, 0, 1);
-  if (clamped >= 0.72) {
+  if (clamped >= 0.68) {
     return { symbol: "+-", index: 0 };
   }
-  if (clamped >= 0.57) {
+  if (clamped > 0.54) {
     return { symbol: "±", index: 1 };
   }
-  if (clamped > 0.43) {
+  if (clamped >= 0.46) {
     return { symbol: "=", index: 2 };
   }
-  if (clamped > 0.28) {
+  if (clamped > 0.32) {
     return { symbol: "∓", index: 3 };
   }
   return { symbol: "-+", index: 4 };
 }
 
 /**
- * Measure the white-vs-dark pixel proportion `w` inside the inner core of a masked eval bar.
- * Orientation-invariant (works for vertical, flipped, and horizontal standard monochrome eval bars).
+ * Measure the white proportion `w` of a masked eval bar directly from its bimodal split row
+ * while excluding top/bottom 12% score-text caps and respecting both standard (white-on-bottom)
+ * and flipped (white-on-top) orientations as well as horizontal bars.
  */
 export function measureEvalBarWhiteRatio(
   frame: FrameBuffer | null,
@@ -118,73 +125,78 @@ export function measureEvalBarWhiteRatio(
   const darkLumMax = options?.darkLumMax ?? 105;
 
   const isHorizontal = box.width > box.height;
+  const majorStart = isHorizontal ? box.x : box.y;
+  const majorLen = isHorizontal ? box.width : box.height;
+  const minorStart = isHorizontal ? box.y : box.x;
+  const minorLen = isHorizontal ? box.height : box.width;
 
-  // Trim outer rim/border pixels to inspect the inner core free of compression bleed or outline chrome.
-  const insetX = isHorizontal
-    ? box.width >= 12
-      ? Math.max(1, Math.floor(box.width * 0.04))
-      : box.width >= 6
-        ? 1
-        : 0
-    : box.width >= 6
-      ? Math.max(1, Math.floor(box.width * 0.2))
-      : box.width >= 4
-        ? 1
-        : 0;
+  // Trim outer minor-axis rim pixels free of bevels/compression halos.
+  const minorInset =
+    minorLen >= 6 ? Math.max(1, Math.floor(minorLen * 0.2)) : minorLen >= 4 ? 1 : 0;
+  const minor0 = clamp(minorStart + minorInset, 0, (isHorizontal ? frame.height : frame.width) - 1);
+  const minor1 = clamp(
+    minorStart + minorLen - minorInset,
+    minor0 + 1,
+    isHorizontal ? frame.height : frame.width,
+  );
 
-  const insetY = isHorizontal
-    ? box.height >= 6
-      ? Math.max(1, Math.floor(box.height * 0.2))
-      : box.height >= 4
-        ? 1
-        : 0
-    : box.height >= 12
-      ? Math.max(1, Math.floor(box.height * 0.04))
-      : box.height >= 6
-        ? 1
-        : 0;
+  // Exclude top & bottom ~12% score-text cap regions along the major axis.
+  const capSkip =
+    majorLen >= 24 ? Math.floor(majorLen * CAP_EXCLUSION_FRAC) : majorLen >= 12 ? 1 : 0;
+  const bodyStartOffset = capSkip;
+  const bodyEndOffset = Math.max(bodyStartOffset + 1, majorLen - capSkip);
+  const bodyLen = bodyEndOffset - bodyStartOffset;
 
-  const x0 = box.x + insetX;
-  const y0 = box.y + insetY;
-  const x1 = Math.max(x0 + 1, box.x + box.width - insetX);
-  const y1 = Math.max(y0 + 1, box.y + box.height - insetY);
-
-  const clampedX0 = clamp(x0, 0, frame.width - 1);
-  const clampedY0 = clamp(y0, 0, frame.height - 1);
-  const clampedX1 = clamp(x1, clampedX0 + 1, frame.width);
-  const clampedY1 = clamp(y1, clampedY0 + 1, frame.height);
-
-  const totalPixels = (clampedX1 - clampedX0) * (clampedY1 - clampedY0);
-  if (totalPixels < MIN_CORE_PIXELS) {
-    return { ...empty, totalPixels };
-  }
+  const sliceWhite = new Int32Array(bodyLen);
+  const sliceDark = new Int32Array(bodyLen);
 
   let whitePixels = 0;
   let darkPixels = 0;
-  const { data, width } = frame;
+  let totalPixels = 0;
+  const { data, width, height } = frame;
 
-  for (let y = clampedY0; y < clampedY1; y++) {
-    const rowBase = y * width * 4;
-    for (let x = clampedX0; x < clampedX1; x++) {
-      const idx = rowBase + x * 4;
+  for (let i = 0; i < bodyLen; i++) {
+    const majorCoord = majorStart + bodyStartOffset + i;
+    if (isHorizontal) {
+      if (majorCoord < 0 || majorCoord >= width) continue;
+    } else if (majorCoord < 0 || majorCoord >= height) {
+      continue;
+    }
+
+    let sw = 0;
+    let sd = 0;
+    for (let m = minor0; m < minor1; m++) {
+      const px = isHorizontal ? majorCoord : m;
+      const py = isHorizontal ? m : majorCoord;
+      const idx = (py * width + px) * 4;
       const r = data[idx] ?? 0;
       const g = data[idx + 1] ?? 0;
       const b = data[idx + 2] ?? 0;
 
+      totalPixels += 1;
+
       const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
       const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
-      const chroma = maxC - minC;
-      if (chroma > maxChroma) {
+      if (maxC - minC > maxChroma) {
         continue;
       }
 
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
       if (lum >= whiteLumMin) {
-        whitePixels += 1;
+        sw += 1;
       } else if (lum <= darkLumMax) {
-        darkPixels += 1;
+        sd += 1;
       }
     }
+
+    sliceWhite[i] = sw;
+    sliceDark[i] = sd;
+    whitePixels += sw;
+    darkPixels += sd;
+  }
+
+  if (totalPixels < MIN_CORE_PIXELS) {
+    return { ...empty, totalPixels };
   }
 
   const classified = whitePixels + darkPixels;
@@ -202,7 +214,59 @@ export function measureEvalBarWhiteRatio(
     };
   }
 
-  const whiteRatio = whitePixels / classified;
+  // Uniform decisive body (e.g. +M1, -M1, or extreme >= 0.88 / <= 0.12 bars where any split lies inside caps).
+  let whiteRatio: number;
+  if (whitePixels / classified >= UNIFORM_POLARITY_FRAC) {
+    whiteRatio = 1;
+  } else if (darkPixels / classified >= UNIFORM_POLARITY_FRAC) {
+    whiteRatio = 0;
+  } else {
+    // O(bodyLen) prefix-sum bimodal split search over clean interior slices for both polarities:
+    // - Standard (dark-first, white-second): dark on [0..k), white on [k..bodyLen)
+    // - Flipped  (white-first, dark-second): white on [0..k), dark on [k..bodyLen)
+    let prefWhite = 0;
+    let prefDark = 0;
+    let bestStdScore = -1;
+    let bestStdFirst = 0;
+    let bestStdLast = 0;
+    let bestFlipScore = -1;
+    let bestFlipFirst = 0;
+    let bestFlipLast = 0;
+
+    for (let k = 0; k <= bodyLen; k++) {
+      const stdScore = prefDark + (whitePixels - prefWhite);
+      if (stdScore > bestStdScore) {
+        bestStdScore = stdScore;
+        bestStdFirst = k;
+        bestStdLast = k;
+      } else if (stdScore === bestStdScore) {
+        bestStdLast = k;
+      }
+
+      const flipScore = prefWhite + (darkPixels - prefDark);
+      if (flipScore > bestFlipScore) {
+        bestFlipScore = flipScore;
+        bestFlipFirst = k;
+        bestFlipLast = k;
+      } else if (flipScore === bestFlipScore) {
+        bestFlipLast = k;
+      }
+
+      if (k < bodyLen) {
+        prefWhite += sliceWhite[k]!;
+        prefDark += sliceDark[k]!;
+      }
+    }
+
+    if (bestStdScore >= bestFlipScore) {
+      const splitOffset = bodyStartOffset + (bestStdFirst + bestStdLast) * 0.5;
+      whiteRatio = clamp((majorLen - splitOffset) / majorLen, 0, 1);
+    } else {
+      const splitOffset = bodyStartOffset + (bestFlipFirst + bestFlipLast) * 0.5;
+      whiteRatio = clamp(splitOffset / majorLen, 0, 1);
+    }
+  }
+
   const { symbol, index } = whiteRatioToEvalBucket(whiteRatio);
 
   return {
@@ -220,9 +284,9 @@ export function measureEvalBarWhiteRatio(
  * Grade a user's 5-step Guess-the-Eval pick against the live FrameBuffer eval bar.
  *
  * Reaction durations & outline tones:
- * - exact (0 steps off): green outline + peekDurationMs
- * - near  (1 step off):  amber outline + peekDurationMs
- * - far   (2+ steps):    muted red outline + (peekDurationMs + 1500)
+ * - exact (0 steps off): green inset border + peekDurationMs
+ * - near  (1 step off):  amber inset border + peekDurationMs
+ * - far   (2+ steps):    muted red inset border + (peekDurationMs + 1500)
  * - ungraded (low confidence / tainted / null buffer): neutral reveal + peekDurationMs
  */
 export function gradeEvalGuess(

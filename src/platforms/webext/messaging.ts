@@ -35,6 +35,7 @@ export interface MaskSummary {
   scope: MaskScope;
   verificationMode?: "verified" | "static";
   label?: string;
+  hidden?: boolean;
 }
 
 export interface PageStatus {
@@ -84,6 +85,8 @@ export type PopupToContentMessage =
       style: MaskFillStyle;
       solidVariant?: SolidColorVariant;
     }
+  | { type: "KB_TOGGLE_MASK_HIDDEN"; maskId: string; scope: MaskScope; hidden: boolean }
+  | { type: "KB_HIGHLIGHT_MASK"; maskId: string | null }
   | { type: "KB_DELETE_MASK"; maskId: string; scope: MaskScope }
   | { type: "KB_CLEAR_CHANNEL_MASKS" }
   | {
@@ -111,6 +114,8 @@ const POPUP_MESSAGE_TYPES = new Set<PopupToContentMessage["type"]>([
   "KB_START_SELECTION",
   "KB_CANCEL_SELECTION",
   "KB_UPDATE_MASK",
+  "KB_TOGGLE_MASK_HIDDEN",
+  "KB_HIGHLIGHT_MASK",
   "KB_DELETE_MASK",
   "KB_CLEAR_CHANNEL_MASKS",
   "KB_SET_FILL_STYLE",

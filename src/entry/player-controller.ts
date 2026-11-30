@@ -163,6 +163,7 @@ export class PlayerController {
     { style: MaskFillStyle; solidVariant?: SolidColorVariant }
   >();
   private suppressedAutoRects: NormalizedRect[] = [];
+  private mutedAutoSlots: Array<{ id: string; rect: NormalizedRect }> = [];
   private tabOverrides = new Map<string, "active" | "paused">();
   private activation: ActivationDecision;
 
@@ -191,6 +192,7 @@ export class PlayerController {
   private pausedConfirmTimer: number | null = null;
   private lastSampledRectSize: { w: number; h: number } | null = null;
   private toastAttemptedForVideo = false;
+  private clearPopupHighlightCleanup: (() => void) | null = null;
 
   constructor(adapter: PlatformAdapter) {
     this.adapter = adapter;
@@ -301,6 +303,7 @@ export class PlayerController {
         this.settings = normalizeUserSettings(changes[SETTINGS_STORAGE_KEY].newValue);
         if (!prevAuto && this.settings.autoDetectEnabled) {
           this.suppressedAutoRects = [];
+          this.mutedAutoSlots = [];
         }
         this.applySettingsChange(prevAuto);
       }
@@ -327,8 +330,28 @@ export class PlayerController {
     await this.syncCurrentRoute();
   }
 
+  private setPopupHoverHighlight(maskId: string | null): void {
+    this.maskLayer.setPopupHoverHighlight(maskId);
+    if (this.clearPopupHighlightCleanup) {
+      this.clearPopupHighlightCleanup();
+      this.clearPopupHighlightCleanup = null;
+    }
+    if (maskId !== null) {
+      const clear = (): void => {
+        this.setPopupHoverHighlight(null);
+      };
+      window.addEventListener("pointermove", clear, { capture: true, passive: true, once: true });
+      window.addEventListener("pointerdown", clear, { capture: true, passive: true, once: true });
+      this.clearPopupHighlightCleanup = () => {
+        window.removeEventListener("pointermove", clear, { capture: true });
+        window.removeEventListener("pointerdown", clear, { capture: true });
+      };
+    }
+  }
+
   private handleVisibilityChange = (): void => {
     if (document.visibilityState !== "visible") {
+      this.setPopupHoverHighlight(null);
       this.stopCvTimers();
       return;
     }
@@ -415,15 +438,22 @@ export class PlayerController {
     return out;
   }
 
+  private isAutoMaskMuted(mask: Pick<MaskDefinition, "id" | "rect">): boolean {
+    return this.mutedAutoSlots.some(
+      (slot) => slot.id === mask.id || rectsOverlapForMaskDedupe(mask.rect, slot.rect),
+    );
+  }
+
   private getVisibleManualMasks(): MaskDefinition[] {
     const manual = this.getAllManualMasks();
     if (!this.isAutoDetectEffective()) {
-      // Degraded canvas, Auto-Detect off, or Manual Only: render all user manual masks statically.
-      return manual.map((entry) => entry.mask);
+      // Degraded canvas, Auto-Detect off, or Manual Only: render all non-hidden manual masks statically.
+      return manual.filter((entry) => !entry.mask.hidden).map((entry) => entry.mask);
     }
 
     const visible: MaskDefinition[] = [];
     for (const entry of manual) {
+      if (entry.mask.hidden) continue;
       if (entry.verificationMode === "static") {
         visible.push(entry.mask);
       } else if (this.verifiedManualTracker.isVisible(entry.mask.id)) {
@@ -433,20 +463,25 @@ export class PlayerController {
     return visible;
   }
 
-  private getVisibleAutoMasks(visibleManualMasks: readonly MaskDefinition[]): MaskDefinition[] {
+  private getTrackedAutoMasks(allManualMasks: readonly MaskDefinition[]): MaskDefinition[] {
     if (!this.isAutoDetectEffective() || this.autoMasks.length === 0) {
       return [];
     }
     return filterOverlappingAutoMasks(
-      visibleManualMasks,
+      allManualMasks,
       this.autoMasks,
       this.suppressedAutoRects,
     );
   }
 
+  private getVisibleAutoMasks(allManualMasks: readonly MaskDefinition[]): MaskDefinition[] {
+    return this.getTrackedAutoMasks(allManualMasks).filter((mask) => !this.isAutoMaskMuted(mask));
+  }
+
   private getRenderedMasks(): MaskDefinition[] {
+    const allManual = this.getAllManualMasks().map((entry) => entry.mask);
     const visibleManual = this.getVisibleManualMasks();
-    const visibleAuto = this.getVisibleAutoMasks(visibleManual);
+    const visibleAuto = this.getVisibleAutoMasks(allManual);
     if (visibleAuto.length === 0) return visibleManual;
     return [...visibleManual, ...visibleAuto];
   }
@@ -469,12 +504,13 @@ export class PlayerController {
         scope: item.scope,
         verificationMode: item.verificationMode,
         label: item.mask.label,
+        hidden: Boolean(item.mask.hidden),
       });
     }
 
-    const visibleManual = this.getVisibleManualMasks();
-    const visibleAuto = this.getVisibleAutoMasks(visibleManual);
-    for (const mask of visibleAuto) {
+    const allManualMasks = manual.map((entry) => entry.mask);
+    const trackedAuto = this.getTrackedAutoMasks(allManualMasks);
+    for (const mask of trackedAuto) {
       summaries.push({
         id: mask.id,
         role: mask.role,
@@ -483,6 +519,7 @@ export class PlayerController {
         scope: "auto",
         verificationMode: "verified",
         label: mask.label,
+        hidden: this.isAutoMaskMuted(mask),
       });
     }
 
@@ -616,6 +653,7 @@ export class PlayerController {
     this.guessPicker.close();
     this.guessPicker.clearGradeOutline();
     this.host.setElevated(false);
+    this.setPopupHoverHighlight(null);
     this.maskLayer.setSelectionModeActive(false);
     this.peekController.reset();
     this.toast.hide();
@@ -659,6 +697,7 @@ export class PlayerController {
     this.guessPicker.close();
     this.guessPicker.clearGradeOutline();
     this.host.setElevated(false);
+    this.setPopupHoverHighlight(null);
     this.maskLayer.setSelectionModeActive(false);
     this.peekController.reset();
     this.toast.hide();
@@ -672,6 +711,7 @@ export class PlayerController {
     this.autoMasks = [];
     this.autoMaskStyleOverrides.clear();
     this.suppressedAutoRects = [];
+    this.mutedAutoSlots = [];
     this.autoTracker.reset();
     this.verifiedManualTracker.reset();
     this.lastSceneSignature = null;
@@ -902,6 +942,7 @@ export class PlayerController {
 
     // Priority 1/2/3 candidate ROI batch (single shared GrayFrame extraction, ~1-2 ms total).
     const manualEntries = this.getAllManualMasks();
+    const allManualMasks = manualEntries.map((e) => e.mask);
     const staticManualMasks = manualEntries
       .filter((e) => e.verificationMode === "static")
       .map((e) => e.mask);
@@ -938,9 +979,9 @@ export class PlayerController {
     );
 
     const visibleManualMasks: MaskDefinition[] = [
-      ...staticManualMasks,
+      ...staticManualMasks.filter((m) => !m.hidden),
       ...verifiedManualEntries
-        .filter((e) => visibleVerifiedManualIds.has(e.mask.id))
+        .filter((e) => !e.mask.hidden && visibleVerifiedManualIds.has(e.mask.id))
         .map((e) => e.mask),
     ];
 
@@ -953,9 +994,9 @@ export class PlayerController {
       const res = batchResults[i];
       if (!res?.present || !res.refinedRect || !res.boardSide || !res.kind) continue;
 
-      // Never emit an auto hit overlapping a visible manual mask or suppressed rect.
+      // Never emit an auto hit overlapping any manual mask (visible or hidden) or cleared rect.
       if (
-        visibleManualMasks.some((m) => rectsOverlapForMaskDedupe(res.refinedRect!, m.rect)) ||
+        allManualMasks.some((m) => rectsOverlapForMaskDedupe(res.refinedRect!, m.rect)) ||
         this.suppressedAutoRects.some((r) => rectsOverlapForMaskDedupe(res.refinedRect!, r))
       ) {
         continue;
@@ -988,7 +1029,7 @@ export class PlayerController {
       // Measure scene changes strictly outside already-locked eval masks so a newly appearing
       // 2nd/3rd board (e.g. tournament LIVE BOARD pop-in) wakes full-frame discovery promptly.
       const lockedMaskRects: NormalizedRect[] = [
-        ...visibleManualMasks.map((m) => m.rect),
+        ...allManualMasks.map((m) => m.rect),
         ...fastAutoDetections.map((d) => d.rect),
       ];
       const outsideScene = analyzeSceneChangeOutsideRects(prevSceneSig, sceneSig, lockedMaskRects);
@@ -1008,7 +1049,7 @@ export class PlayerController {
         this.ticksSinceFullDiscovery = 0;
         const extraDiscovered = detectEvalBars(frame).filter(
           (det) =>
-            !visibleManualMasks.some((m) => rectsOverlapForMaskDedupe(det.rect, m.rect)) &&
+            !allManualMasks.some((m) => rectsOverlapForMaskDedupe(det.rect, m.rect)) &&
             !this.suppressedAutoRects.some((r) => rectsOverlapForMaskDedupe(det.rect, r)) &&
             !fastAutoDetections.some((d) => rectsOverlapForMaskDedupe(det.rect, d.rect)),
         );
@@ -1045,7 +1086,7 @@ export class PlayerController {
 
       const discovered = detectEvalBars(frame).filter(
         (det) =>
-          !visibleManualMasks.some((m) => rectsOverlapForMaskDedupe(det.rect, m.rect)) &&
+          !allManualMasks.some((m) => rectsOverlapForMaskDedupe(det.rect, m.rect)) &&
           !this.suppressedAutoRects.some((r) => rectsOverlapForMaskDedupe(det.rect, r)),
       );
 
@@ -1061,13 +1102,14 @@ export class PlayerController {
       }
     }
 
-    // 3. Build active auto-detected MaskDefinitions from locked tracks.
+    // 3. Build active auto-detected MaskDefinitions from locked tracks (keeping muted slots tracked for 1-click restore).
     const nextAutoMasks = this.materializeAutoMasks(trackerSnapshot.activeBars);
     this.autoMasks = filterOverlappingAutoMasks(
-      visibleManualMasks,
+      allManualMasks,
       nextAutoMasks,
       this.suppressedAutoRects,
     );
+    const renderedAutoMasks = this.autoMasks.filter((m) => !this.isAutoMaskMuted(m));
 
     // 4. Persist newly locked auto-detected ROIs into storage.local (skipped on embeds).
     if (!this.adapter.isEmbed && this.currentChannel && trackerSnapshot.activeBars.length > 0) {
@@ -1075,7 +1117,7 @@ export class PlayerController {
     }
 
     // 5. Sync overlay cleanly with smooth camera-cut fade-out & lazy rim sampling only on new/re-locked masks.
-    const renderedMasks = [...visibleManualMasks, ...this.autoMasks];
+    const renderedMasks = [...visibleManualMasks, ...renderedAutoMasks];
     const signature = this.computeMasksSignature(renderedMasks);
     if (signature !== this.lastRenderedMasksSignature) {
       this.lastRenderedMasksSignature = signature;
@@ -1462,6 +1504,7 @@ export class PlayerController {
       this.guessPicker.close();
       this.guessPicker.clearGradeOutline();
       this.host.setElevated(false);
+      this.setPopupHoverHighlight(null);
       this.maskLayer.setSelectionModeActive(false);
       this.peekController.reset();
       this.toast.hide();
@@ -1560,6 +1603,10 @@ export class PlayerController {
     // Creating a new manual mask OR redrawing/pinning an auto-detected mask manually.
     if (commit.replaceMaskId && commit.replaceScope === "auto") {
       this.autoMaskStyleOverrides.delete(commit.replaceMaskId);
+      this.mutedAutoSlots = this.mutedAutoSlots.filter(
+        (slot) =>
+          slot.id !== commit.replaceMaskId && !rectsOverlapForMaskDedupe(slot.rect, commit.rect),
+      );
     }
 
     const probe = this.probeManualMaskVerification(commit.role, commit.rect);
@@ -1617,6 +1664,7 @@ export class PlayerController {
       rect?: MaskDefinition["rect"];
       verificationMode?: "verified" | "static";
       boardSide?: "left" | "right" | null;
+      hidden?: boolean;
     },
   ): Promise<void> {
     if (scope === "auto") {
@@ -1699,6 +1747,7 @@ export class PlayerController {
       rect?: MaskDefinition["rect"];
       verificationMode?: "verified" | "static";
       boardSide?: "left" | "right" | null;
+      hidden?: boolean;
     },
   ) {
     const nextRole = patch.role ?? existing.role;
@@ -1717,6 +1766,35 @@ export class PlayerController {
       };
     }
     return patch;
+  }
+
+  private async handleToggleMaskHidden(
+    maskId: string,
+    scope: MaskScope,
+    hidden: boolean,
+  ): Promise<void> {
+    if (hidden) {
+      this.setPopupHoverHighlight(null);
+    }
+
+    if (scope === "auto") {
+      const target = this.autoMasks.find((m) => m.id === maskId);
+      if (hidden) {
+        if (target && !this.isAutoMaskMuted(target)) {
+          this.mutedAutoSlots.push({ id: target.id, rect: target.rect });
+        }
+      } else {
+        this.mutedAutoSlots = this.mutedAutoSlots.filter((slot) => {
+          if (slot.id === maskId) return false;
+          if (target && rectsOverlapForMaskDedupe(slot.rect, target.rect)) return false;
+          return true;
+        });
+      }
+      this.syncMasksToOverlay(!hidden, hidden);
+      return;
+    }
+
+    await this.handleUpdateMask(maskId, scope, { hidden });
   }
 
   private async handleDeleteMask(maskId: string, scope: MaskScope): Promise<void> {
@@ -1777,6 +1855,7 @@ export class PlayerController {
     this.sessionMasks = [];
     this.autoMasks = [];
     this.autoMaskStyleOverrides.clear();
+    this.mutedAutoSlots = [];
     this.autoTracker.reset();
     this.verifiedManualTracker.reset();
     this.lastCachedRoiSignature = "";
@@ -1866,6 +1945,9 @@ export class PlayerController {
         if (mask.boardSide) {
           clean.boardSide = mask.boardSide;
         }
+      }
+      if (mask.hidden) {
+        clean.hidden = true;
       }
       return clean;
     });
@@ -2006,8 +2088,9 @@ export class PlayerController {
         const prevAutoSetting = this.settings.autoDetectEnabled;
         this.settings = await saveSettings(message.patch);
         if (!prevAutoSetting && this.settings.autoDetectEnabled) {
-          // Re-enabling Auto-Detect clears per-video dismissed auto masks so detection starts fresh.
+          // Re-enabling Auto-Detect clears per-video dismissed/muted auto masks so detection starts fresh.
           this.suppressedAutoRects = [];
+          this.mutedAutoSlots = [];
         }
         this.applySettingsChange(prevAutoEffective);
         return { ok: true, status: this.buildStatus() };
@@ -2036,6 +2119,7 @@ export class PlayerController {
           this.videoObserver.recomputeGeometry();
         }
         this.guessPicker.close();
+        this.setPopupHoverHighlight(null);
         this.peekController.reset();
         this.host.setSelectionActive(true);
         this.maskLayer.setSelectionModeActive(true);
@@ -2066,6 +2150,14 @@ export class PlayerController {
           solidVariant: message.solidVariant,
         });
         return { ok: true, status: this.buildStatus() };
+
+      case "KB_TOGGLE_MASK_HIDDEN":
+        await this.handleToggleMaskHidden(message.maskId, message.scope, message.hidden);
+        return { ok: true, status: this.buildStatus() };
+
+      case "KB_HIGHLIGHT_MASK":
+        this.setPopupHoverHighlight(message.maskId);
+        return { ok: true };
 
       case "KB_DELETE_MASK":
         await this.handleDeleteMask(message.maskId, message.scope);

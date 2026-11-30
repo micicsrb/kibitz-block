@@ -170,13 +170,13 @@ export class SelectionTool {
       lines: otherRoleBtn,
     };
 
-    // Inline segmented pill group: Style (Auto / Slate / Black / Blur)
+    // Inline segmented pill group: Style (Match / Slate / Black / Blur)
     const styleGroup = document.createElement("div");
     styleGroup.className = "kb-hud-group";
     styleGroup.setAttribute("role", "group");
     styleGroup.setAttribute("aria-label", "Mask style");
 
-    const autoFillBtn = this.createSegButton("Auto", "Mask style: Auto rim match");
+    const autoFillBtn = this.createSegButton("Match", "Mask style: Match surrounding rim");
     const slateFillBtn = this.createSegButton("Slate", "Mask style: Flat Dark Slate");
     const blackFillBtn = this.createSegButton("Black", "Mask style: Solid Black");
     const blurFillBtn = this.createSegButton("Blur", "Mask style: Frosted Blur (Other masks only)");

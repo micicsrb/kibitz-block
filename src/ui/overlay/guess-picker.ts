@@ -147,10 +147,10 @@ export class GuessEvalPicker {
     if (!rect || tone === "neutral") return;
 
     const s = this.gradeRingEl.style;
-    s.left = `${rect.x - 2}px`;
-    s.top = `${rect.y - 2}px`;
-    s.width = `${rect.width + 4}px`;
-    s.height = `${rect.height + 4}px`;
+    s.left = `${rect.x}px`;
+    s.top = `${rect.y}px`;
+    s.width = `${rect.width}px`;
+    s.height = `${rect.height}px`;
 
     this.gradeRingEl.className = `kb-grade-ring kb-grade-ring--${tone} kb-grade-ring--visible`;
     this.ringTimer = window.setTimeout(() => {

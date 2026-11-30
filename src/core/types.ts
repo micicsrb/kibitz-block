@@ -90,6 +90,8 @@ export interface MaskDefinition {
   verificationMode?: "verified" | "static";
   /** Optional known adjacent chessboard side ("left" | "right") for fast ROI verification & rim sampling. */
   boardSide?: "left" | "right";
+  /** Optional visibility flag; hidden masks remain saved but render nothing on the video (default false). */
+  hidden?: boolean;
 }
 
 /**

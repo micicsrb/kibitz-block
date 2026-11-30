@@ -13,9 +13,15 @@
         <div class="kb-brand">
           <img class="kb-logo" src="../icons/icon-32.png" width="20" height="20" alt="" />
           <h1 class="kb-title">KibitzBlock</h1>
+          <span
+            id="kb-status-dot"
+            class="kb-status-dot"
+            role="status"
+            aria-label="Status: Checking"
+            title="Checking"
+          ></span>
         </div>
         <div class="kb-header-right">
-          <span id="kb-badge" class="kb-pill" aria-live="polite">Checking...</span>
           <button
             id="kb-open-options"
             type="button"
@@ -58,7 +64,7 @@
             >
               <label class="kb-seg-option" for="kb-rule-auto">
                 <input id="kb-rule-auto" type="radio" name="channel-rule" value="auto" checked />
-                <span>Auto</span>
+                <span>Default</span>
               </label>
               <label class="kb-seg-option" for="kb-rule-allow">
                 <input id="kb-rule-allow" type="radio" name="channel-rule" value="allow" />
