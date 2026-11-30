@@ -1776,7 +1776,8 @@ export function detectEvalBars(
   }
 
   const minHeightFrac = clamp(options?.minHeightFrac ?? 0.20, 0.10, 0.90);
-  const maxWidthFrac = clamp(options?.maxWidthFrac ?? 0.05, 0.015, 0.12);
+  const defaultMaxWidthFrac = frame.height > frame.width ? 0.08 : 0.05;
+  const maxWidthFrac = clamp(options?.maxWidthFrac ?? defaultMaxWidthFrac, 0.015, 0.12);
   const minConfidence = clamp(options?.minConfidence ?? 0.58, 0.1, 0.99);
   const maxDetections = Math.max(1, Math.round(options?.maxDetections ?? 6));
   const outerBleedNorm = clamp(options?.outerBleedNorm ?? DEFAULT_CV_OUTER_BLEED_NORM, 0, 0.004);
@@ -1911,11 +1912,14 @@ function verifyEvalRoiOnGray(
   for (const [dx0, dx1] of ROI_JITTER_OFFSETS) {
     const cx0 = clamp(baseX0 + dx0, 0, gray.width - 2);
     const cx1 = clamp(baseX1 + dx1, cx0 + 1, gray.width - 1);
-    const cand = evaluateBarCandidate(
-      gray,
-      { x0: cx0, x1: cx1, y0: baseY0, y1: baseY1 },
-      boardSide,
-    );
+    const span: BarPixelSpan = { x0: cx0, x1: cx1, y0: baseY0, y1: baseY1 };
+    let cand = evaluateBarCandidate(gray, span, boardSide);
+    if (!cand) {
+      const trimmed = trimMergedHeaderFooterCaps(gray, span, 40);
+      if (trimmed) {
+        cand = evaluateBarCandidate(gray, trimmed, boardSide);
+      }
+    }
     if (cand && cand.rankScore > (best?.rankScore ?? -1)) {
       best = cand;
     }

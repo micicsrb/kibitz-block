@@ -61,7 +61,9 @@ function copyStaticAssets(outDir) {
   for (const size of ICON_SIZES) {
     const src = resolve(rootDir, "assets", "icons", `icon-${size}.png`);
     if (!existsSync(src)) {
-      throw new Error(`Missing icon asset: ${src}. Run "npm run icons" first.`);
+      throw new Error(
+        `Missing static icon asset: ${src}. Ensure assets/icons/icon-{16,32,48,128}.png exist.`,
+      );
     }
     copyFileSync(src, resolve(iconsDest, `icon-${size}.png`));
   }

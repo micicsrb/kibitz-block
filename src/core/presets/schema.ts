@@ -422,7 +422,23 @@ const DISALLOWED_PEEK_KEYS = new Set([
 ]);
 
 /**
- * Validate and normalize a user-recorded peek hotkey (single printable non-space key).
+ * Common YouTube and Twitch player shortcuts that still work as peek hotkeys
+ * but warrant a non-blocking collision notice when recorded in Options.
+ */
+export const PLAYER_SHORTCUT_WARNINGS: Readonly<Record<string, string>> = {
+  k: "play/pause on YouTube",
+  j: "rewind 10s on YouTube",
+  l: "forward 10s on YouTube",
+  f: "fullscreen on YouTube and Twitch",
+  t: "theater mode on YouTube",
+  m: "mute on YouTube and Twitch",
+  c: "captions on YouTube",
+  i: "miniplayer on YouTube",
+};
+
+/**
+ * Validate and normalize a user-recorded peek hotkey (single printable non-space, non-digit key).
+ * Digits 0-9 are disallowed to prevent YouTube %-seek spoilers and 1-5 Guess-the-Eval collisions.
  * Returns normalized lowercase key string, or null if unsafe/unsupported.
  */
 export function normalizeRecordedPeekKey(rawKey: string): string | null {
@@ -430,7 +446,8 @@ export function normalizeRecordedPeekKey(rawKey: string): string | null {
   const lower = rawKey.toLowerCase();
   if (lower.length === 0 || lower.trim().length === 0) return null;
   if (DISALLOWED_PEEK_KEYS.has(lower)) return null;
-  // Allow single printable ASCII keys (letters, digits, punctuation) except space.
+  if (/^[0-9]$/.test(lower)) return null;
+  // Allow single printable ASCII keys (letters and punctuation) except space and digits 0-9.
   if (lower.length === 1 && /^[\x21-\x7e]$/.test(lower)) {
     return lower;
   }
@@ -717,7 +734,10 @@ export function normalizeUserSettings(input: unknown): UserSettings {
       : DEFAULT_USER_SETTINGS.defaultSolidVariant;
 
   const rawPeekKey = typeof input.peekKey === "string" ? input.peekKey.trim() : "";
-  const peekKey = rawPeekKey.length > 0 && rawPeekKey.length <= 16 ? rawPeekKey : DEFAULT_USER_SETTINGS.peekKey;
+  const peekKey =
+    rawPeekKey.length > 0 && rawPeekKey.length <= 16 && !/^[0-9]$/.test(rawPeekKey)
+      ? rawPeekKey
+      : DEFAULT_USER_SETTINGS.peekKey;
 
   const peekDurationMs =
     typeof input.peekDurationMs === "number" && Number.isFinite(input.peekDurationMs)
@@ -726,7 +746,7 @@ export function normalizeUserSettings(input: unknown): UserSettings {
 
   const hoverPeekDelayMs =
     typeof input.hoverPeekDelayMs === "number" && Number.isFinite(input.hoverPeekDelayMs)
-      ? Math.round(clamp(input.hoverPeekDelayMs, 50, 3_000))
+      ? Math.round(clamp(input.hoverPeekDelayMs, 150, 3_000))
       : DEFAULT_USER_SETTINGS.hoverPeekDelayMs;
 
   return {

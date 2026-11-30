@@ -15,6 +15,8 @@ export interface ChannelInfo {
 export interface PageMetadata {
   /** Live video or stream title, if detectable in the DOM. */
   title: string | null;
+  /** True when `title` came from a live DOM heading rather than the `document.title` fallback. */
+  titleFromDom?: boolean;
   /** Live Twitch stream/VOD game category (e.g. "Chess"), null on non-Twitch platforms. */
   twitchCategory: string | null;
   /** Optional read-only channel hint from embed query parameters (never persisted on embeds). */

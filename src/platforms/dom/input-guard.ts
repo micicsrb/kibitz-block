@@ -81,16 +81,24 @@ export interface HoldHotkeyOptions {
   getKey: () => string;
   /** Returns true only when masks are currently active and eligible for peeking. */
   isActive: () => boolean;
-  onHoldStart: () => void;
+  /** Return false if no KibitzBlock peek/guess action actually fired so host shortcuts pass through. */
+  onHoldStart: () => boolean | void;
   onHoldEnd: () => void;
 }
 
-function matchesConfiguredKey(event: KeyboardEvent, configured: string): boolean {
+export function matchesConfiguredKey(event: KeyboardEvent, configured: string): boolean {
   const expected = configured.trim().toLowerCase();
   if (!expected) return false;
+
+  const isLetter = expected.length === 1 && /^[a-z]$/.test(expected);
+  // Bail out on Shift+Letter so Shift+N / Shift+P / etc. host player shortcuts pass through untouched.
+  if (isLetter && event.shiftKey) {
+    return false;
+  }
+
   if (event.key.toLowerCase() === expected) return true;
   if (event.code.toLowerCase() === expected) return true;
-  if (expected.length === 1 && /^[a-z]$/.test(expected)) {
+  if (isLetter) {
     return event.code === `Key${expected.toUpperCase()}`;
   }
   return false;
@@ -98,7 +106,7 @@ function matchesConfiguredKey(event: KeyboardEvent, configured: string): boolean
 
 /**
  * Attach an input-safe hold-to-peek hotkey listener that cleanly releases on keyup,
- * window blur, or tab visibility change.
+ * window blur, or tab visibility change, and suppresses host player propagation when active.
  */
 export function createHoldHotkeyListener(options: HoldHotkeyOptions): () => void {
   let holding = false;
@@ -115,14 +123,25 @@ export function createHoldHotkeyListener(options: HoldHotkeyOptions): () => void
     if (!matchesConfiguredKey(event, options.getKey())) return;
 
     if (!holding) {
+      const handled = options.onHoldStart();
+      if (handled === false) {
+        return;
+      }
       holding = true;
-      options.onHoldStart();
     }
+
+    event.preventDefault();
+    event.stopPropagation();
   };
 
   const onKeyUp = (event: KeyboardEvent): void => {
     if (!holding) return;
-    if (matchesConfiguredKey(event, options.getKey()) || event.key === "Escape") {
+    const matchedConfigured = matchesConfiguredKey(event, options.getKey());
+    if (matchedConfigured || event.key === "Escape") {
+      if (matchedConfigured) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
       endHold();
     }
   };

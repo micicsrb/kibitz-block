@@ -662,6 +662,38 @@ describe("detectEvalBars (synthetic CV regression suite)", () => {
     expect(computeRectIou(det.rect, gt)).toBeGreaterThanOrEqual(0.85);
   });
 
+  it("detects a vertical eval bar cleanly in a portrait 9:16 frame (270x480)", () => {
+    const frame = createFrame(270, 480, [22, 24, 30]);
+    const boardX = 36;
+    const boardY = 128;
+    const boardSize = 216;
+    drawChessboard(frame, {
+      x: boardX,
+      y: boardY,
+      size: boardSize,
+      lightSquare: [238, 238, 210],
+      darkSquare: [118, 150, 86],
+      withPieces: true,
+    });
+    // Wide portrait eval bar (16 px / 270 px = 5.9% width > landscape 5% cap, covered by portrait 8% cap)
+    const gt = drawEvalBar(frame, {
+      x: boardX - 16,
+      y: boardY,
+      width: 16,
+      height: boardSize,
+      topColor: [60, 58, 56],
+      bottomColor: [250, 250, 250],
+      splitFrac: 0.44,
+      scoreTextAt: "bottom",
+    });
+
+    const dets = detectEvalBars(frame);
+    expect(dets).toHaveLength(1);
+    expect(dets[0]!.boardSide).toBe("right");
+    expect(dets[0]!.kind).toBe("bimodal");
+    expect(computeRectIou(dets[0]!.rect, gt)).toBeGreaterThanOrEqual(0.85);
+  });
+
   it("handles degenerate or tiny frame buffers safely", () => {
     expect(detectEvalBars({ data: new Uint8ClampedArray(16), width: 2, height: 2 })).toEqual([]);
     expect(detectEvalBars({ data: new Uint8ClampedArray(0), width: 480, height: 270 })).toEqual([]);

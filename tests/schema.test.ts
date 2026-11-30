@@ -19,6 +19,7 @@ import {
   normalizeRecordedPeekKey,
   normalizeUserSettings,
   parseChannelRuleKey,
+  PLAYER_SHORTCUT_WARNINGS,
   resolveEffectiveFill,
   sanitizeMaskStyle,
   updateChannelRules,
@@ -144,11 +145,13 @@ describe("presets schema v1", () => {
     const custom = normalizeUserSettings({
       peekDurationMs: 999999,
       hoverPeekDelayMs: 1,
+      peekKey: "5",
       defaultMaskStyle: "solid",
       defaultSolidVariant: "black",
     });
     expect(custom.peekDurationMs).toBe(15000);
-    expect(custom.hoverPeekDelayMs).toBe(50);
+    expect(custom.hoverPeekDelayMs).toBe(150);
+    expect(custom.peekKey).toBe("e");
     expect(custom.defaultMaskStyle).toBe("solid");
     expect(custom.defaultSolidVariant).toBe("black");
   });
@@ -163,10 +166,13 @@ describe("presets schema v1", () => {
     expect(canonicalizeTwitchChannelId("bad-slug!")).toBeNull();
   });
 
-  it("validates recorded peek hotkeys against modifier-only and dangerous keys", () => {
+  it("validates recorded peek hotkeys against modifiers, digits 0-9, and dangerous keys", () => {
     expect(normalizeRecordedPeekKey("E")).toBe("e");
     expect(normalizeRecordedPeekKey("q")).toBe("q");
     expect(normalizeRecordedPeekKey("`")).toBe("`");
+    for (const digit of ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]) {
+      expect(normalizeRecordedPeekKey(digit)).toBeNull();
+    }
     expect(normalizeRecordedPeekKey("Shift")).toBeNull();
     expect(normalizeRecordedPeekKey("Control")).toBeNull();
     expect(normalizeRecordedPeekKey("Alt")).toBeNull();
@@ -176,6 +182,10 @@ describe("presets schema v1", () => {
     expect(normalizeRecordedPeekKey("Escape")).toBeNull();
     expect(normalizeRecordedPeekKey("Tab")).toBeNull();
     expect(normalizeRecordedPeekKey("F5")).toBeNull();
+
+    for (const key of ["k", "j", "l", "f", "t", "m", "c", "i"]) {
+      expect(PLAYER_SHORTCUT_WARNINGS[key]).toBeTruthy();
+    }
   });
 
   it("updates mask role/style/rect in-place and falls back blur -> sampled when switching to eval", () => {

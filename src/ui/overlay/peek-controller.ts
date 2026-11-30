@@ -37,12 +37,14 @@ export class PeekController {
         const action = this.options.resolveHotkeyAction();
         if (action.kind === "guess") {
           this.options.onGuessHotkey(action.maskId);
-          return;
+          return true;
         }
         if (action.kind === "peek" && action.maskIds.length > 0) {
           this.keyHeldIds = new Set(action.maskIds);
           this.emit();
+          return true;
         }
+        return false;
       },
       onHoldEnd: () => {
         if (this.keyHeldIds === null) return;
@@ -113,7 +115,7 @@ export class PeekController {
       return;
     }
 
-    const delayMs = Math.max(50, this.options.getHoverPeekDelayMs());
+    const delayMs = Math.max(150, this.options.getHoverPeekDelayMs());
     const timerId = window.setTimeout(() => {
       this.hoverDwellTimers.delete(maskId);
       if (!this.options.isEligible() || !this.options.getHoverPeekEnabled()) {

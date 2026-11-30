@@ -35,6 +35,7 @@ export interface ExtensionApi {
   storage: {
     sync: StorageAreaLike;
     local: StorageAreaLike;
+    session?: StorageAreaLike;
     onChanged: {
       addListener(
         callback: (changes: Record<string, StorageChange>, areaName: string) => void,
@@ -59,7 +60,15 @@ export interface ExtensionApi {
   };
   tabs?: {
     query(queryInfo: { active?: boolean; currentWindow?: boolean }): Promise<TabLike[]>;
-    sendMessage(tabId: number, message: unknown): Promise<unknown>;
+    sendMessage(
+      tabId: number,
+      message: unknown,
+      options?: { frameId?: number },
+    ): Promise<unknown>;
+    onRemoved?: {
+      addListener(callback: (tabId: number) => void): void;
+      removeListener(callback: (tabId: number) => void): void;
+    };
   };
   action?: {
     setBadgeText(details: { text: string; tabId?: number }): Promise<void>;

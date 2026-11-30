@@ -159,7 +159,7 @@ function readTwitchCategoryFromDom(): string | null {
 /**
  * Read the active Twitch stream or VOD title from the DOM.
  */
-function readTwitchTitleFromDom(): string | null {
+function readTwitchTitleFromDom(): { title: string | null; fromDom: boolean } {
   const titleSelectors = [
     '[data-a-target="stream-title"]',
     'h2[data-a-target="stream-title"]',
@@ -172,13 +172,16 @@ function readTwitchTitleFromDom(): string | null {
     if (el && isVisibleElement(el)) {
       const text = el.textContent?.trim();
       if (text && text.length > 0) {
-        return text;
+        return { title: text, fromDom: true };
       }
     }
   }
 
   const docTitle = document.title.replace(/\s*-\s*Twitch\s*$/i, "").trim();
-  return docTitle.length > 0 && docTitle.toLowerCase() !== "twitch" ? docTitle : null;
+  return {
+    title: docTitle.length > 0 && docTitle.toLowerCase() !== "twitch" ? docTitle : null,
+    fromDom: false,
+  };
 }
 
 export class TwitchAdapter implements PlatformAdapter {
@@ -258,8 +261,10 @@ export class TwitchAdapter implements PlatformAdapter {
   }
 
   getPageMetadata(_expectedVideoId: string | null): PageMetadata {
+    const titleInfo = readTwitchTitleFromDom();
     return {
-      title: readTwitchTitleFromDom(),
+      title: titleInfo.title,
+      titleFromDom: titleInfo.fromDom,
       twitchCategory: readTwitchCategoryFromDom(),
     };
   }
@@ -267,32 +272,38 @@ export class TwitchAdapter implements PlatformAdapter {
   observeNavigation(onNavigate: (reason: "start" | "update") => void): () => void {
     let lastHref = window.location.href;
     let lastCategory = readTwitchCategoryFromDom();
+    let lastTitle = readTwitchTitleFromDom().title;
 
-    const checkRouteOrCategory = (): void => {
+    const checkRouteOrMetadata = (): void => {
       const currentHref = window.location.href;
       if (currentHref !== lastHref) {
         lastHref = currentHref;
         lastCategory = readTwitchCategoryFromDom();
+        lastTitle = readTwitchTitleFromDom().title;
         onNavigate("start");
         return;
       }
 
-      // Detect live stream category changes (e.g. streamer switching Just Chatting -> Chess).
+      // Detect any live stream category transition (including "Chess" -> null) or stream title update.
       const currentCategory = readTwitchCategoryFromDom();
-      if (currentCategory && currentCategory !== lastCategory) {
+      const currentTitle = readTwitchTitleFromDom().title;
+      if (currentCategory !== lastCategory || currentTitle !== lastTitle) {
         lastCategory = currentCategory;
+        lastTitle = currentTitle;
         onNavigate("update");
       }
     };
 
     const handlePopState = (): void => {
       lastHref = window.location.href;
+      lastCategory = readTwitchCategoryFromDom();
+      lastTitle = readTwitchTitleFromDom().title;
       onNavigate("start");
     };
 
     window.addEventListener("popstate", handlePopState);
     // Twitch uses React Router history.pushState without custom navigation events.
-    const urlGuardTimer = window.setInterval(checkRouteOrCategory, 700);
+    const urlGuardTimer = window.setInterval(checkRouteOrMetadata, 700);
 
     return () => {
       window.removeEventListener("popstate", handlePopState);

@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_FLUSH_SEAM_OVERLAP_NORM,
   DEFAULT_MINOR_BLEED_NORM,
   DEFAULT_OUTER_BLEED_NORM,
   snapDragRectToEdges,
@@ -99,7 +100,7 @@ describe("snap-expand", () => {
     );
   });
 
-  it("clips strictly flush with zero encroachment when vertical eval bar sits flush (0 px gap) left of a checkerboard", () => {
+  it("applies bounded 0.0009 flush-seam overlap when vertical eval bar sits flush (0 px gap) left of a checkerboard", () => {
     // 640x360 downscaled Chess.com-style broadcast frame
     const frame = createFrame(640, 360, 49, 46, 43);
     const barLeft = 80;
@@ -122,11 +123,12 @@ describe("snap-expand", () => {
     const barTopNorm = barTop / 360;
     const barBottomNorm = (barTop + barHeight) / 360;
 
-    // Board-facing right edge MUST NOT encroach into column x = 96
-    expect(res.rect!.x + res.rect!.w).toBeLessThanOrEqual(boardStartNorm);
-    expect(res.pixelRect!.x + res.pixelRect!.width).toBeLessThanOrEqual(boardStart);
-    // Still covers the full eval bar up to the flush seam
-    expect(res.rect!.x + res.rect!.w).toBeCloseTo(boardStartNorm, 4);
+    // Flush board-facing seam gets bounded 0.0009 anti-chroma overlap (matches CV auto-detection, well clear of rank digits)
+    expect(res.rect!.x + res.rect!.w).toBeCloseTo(
+      boardStartNorm + DEFAULT_FLUSH_SEAM_OVERLAP_NORM,
+      4,
+    );
+    expect(res.rect!.x + res.rect!.w).toBeLessThan(boardStartNorm + 0.0015);
 
     // Outer left backdrop edge gets resolution-normalized bleed (~0.0007)
     expect(res.rect!.x).toBeLessThan(barLeftNorm);
@@ -137,7 +139,7 @@ describe("snap-expand", () => {
     expect(res.rect!.y + res.rect!.h - barBottomNorm).toBeLessThanOrEqual(0.0005);
   });
 
-  it("clips strictly flush with zero encroachment when vertical eval bar sits flush right of a checkerboard", () => {
+  it("applies bounded 0.0009 flush-seam overlap when vertical eval bar sits flush right of a checkerboard", () => {
     const frame = createFrame(640, 360, 49, 46, 43);
     const boardLeft = 96;
     const boardSize = 320;
@@ -156,9 +158,9 @@ describe("snap-expand", () => {
     const boardEndNorm = barLeft / 640; // 0.6500
     const barRightNorm = (barLeft + barWidth) / 640; // 0.6750
 
-    // Board-facing left edge MUST NOT encroach leftward into the chessboard
-    expect(res.rect!.x).toBeGreaterThanOrEqual(boardEndNorm);
-    expect(res.pixelRect!.x).toBeGreaterThanOrEqual(barLeft);
+    // Flush board-facing left seam gets bounded 0.0009 anti-chroma overlap without touching inner rank digits
+    expect(res.rect!.x).toBeCloseTo(boardEndNorm - DEFAULT_FLUSH_SEAM_OVERLAP_NORM, 4);
+    expect(res.rect!.x).toBeGreaterThan(boardEndNorm - 0.0015);
     // Outer right backdrop edge receives clean normalized bleed
     expect(res.rect!.x + res.rect!.w).toBeGreaterThan(barRightNorm);
     expect(res.rect!.x + res.rect!.w - barRightNorm).toBeCloseTo(DEFAULT_OUTER_BLEED_NORM, 4);
@@ -169,12 +171,17 @@ describe("snap-expand", () => {
     const frame = createFrame(480, 270, 49, 46, 43);
     fillRect(frame, 70, 15, 12, 115, 64, 61, 57); // Subtle dark top half (diff = 15 vs backdrop)
     fillRect(frame, 70, 130, 12, 125, 255, 255, 255); // White bottom half
-    drawChessboard(frame, 83, 15, 240); // 1 px gap to chessboard on right
+    drawChessboard(frame, 83, 15, 240); // 1 px near-flush gap to chessboard on right
 
     const res = snapExpandFromPoint(frame, 76 / 480, 190 / 270);
     expect(res.snapped).toBe(true);
     expect(res.kind).toBe("vertical-bar");
-    expect(res.rect!.x + res.rect!.w).toBeLessThanOrEqual(82 / 480);
+    // 1 px near-flush gap gets bounded 0.0009 overlap and still stays short of the board edge (83 / 480)
+    expect(res.rect!.x + res.rect!.w).toBeCloseTo(
+      82 / 480 + DEFAULT_FLUSH_SEAM_OVERLAP_NORM,
+      4,
+    );
+    expect(res.rect!.x + res.rect!.w).toBeLessThan(83 / 480);
     expect(res.rect!.x).toBeCloseTo(70 / 480 - DEFAULT_OUTER_BLEED_NORM, 4);
   });
 
@@ -197,7 +204,7 @@ describe("snap-expand", () => {
     expect(res.rect!.y + res.rect!.h).toBeCloseTo(240 / 270 + DEFAULT_MINOR_BLEED_NORM, 4);
   });
 
-  it("snaps a 100% white decisive vertical eval bar without encroaching on adjacent board", () => {
+  it("snaps a 100% white decisive vertical eval bar with bounded flush seam overlap", () => {
     const frame = createFrame(480, 270, 26, 30, 38);
     fillRect(frame, 50, 20, 10, 220, 245, 245, 245);
     drawChessboard(frame, 60, 20, 220); // flush at x = 60
@@ -205,11 +212,14 @@ describe("snap-expand", () => {
     const res = snapExpandFromPoint(frame, 55 / 480, 130 / 270);
     expect(res.snapped).toBe(true);
     expect(res.kind).toBe("vertical-bar");
-    expect(res.rect!.x + res.rect!.w).toBeLessThanOrEqual(60 / 480);
+    expect(res.rect!.x + res.rect!.w).toBeCloseTo(
+      60 / 480 + DEFAULT_FLUSH_SEAM_OVERLAP_NORM,
+      4,
+    );
     expect(res.rect!.x).toBeCloseTo(50 / 480 - DEFAULT_OUTER_BLEED_NORM, 4);
   });
 
-  it("snaps a horizontal split eval bar flush above a checkerboard with 0 downward board bleed", () => {
+  it("snaps a horizontal split eval bar flush above a checkerboard with bounded flush seam overlap", () => {
     const frame = createFrame(480, 270, 26, 30, 38);
     // Horizontal bar at x=[120..359] (240px wide), y=[16..27] (12px tall, exclusive bottom = 28)
     fillRect(frame, 120, 16, 140, 12, 242, 242, 242);
@@ -223,8 +233,11 @@ describe("snap-expand", () => {
 
     const boardTopNorm = 28 / 270;
     const barTopNorm = 16 / 270;
-    // Board-facing bottom edge must not encroach into y = 28
-    expect(res.rect!.y + res.rect!.h).toBeLessThanOrEqual(boardTopNorm);
+    // Flush board-facing bottom edge gets bounded 0.0009 anti-chroma seam overlap
+    expect(res.rect!.y + res.rect!.h).toBeCloseTo(
+      boardTopNorm + DEFAULT_FLUSH_SEAM_OVERLAP_NORM,
+      4,
+    );
     // Outer top edge gets normalized bleed
     expect(res.rect!.y).toBeLessThan(barTopNorm);
     expect(barTopNorm - res.rect!.y).toBeCloseTo(DEFAULT_OUTER_BLEED_NORM, 4);
@@ -251,7 +264,7 @@ describe("snap-expand", () => {
     expect(res.rect).toBeNull();
   });
 
-  it("magnetically snaps slightly off-target dragged box edges without encroaching on a flush board", () => {
+  it("magnetically snaps slightly off-target dragged box edges with bounded flush-seam overlap", () => {
     const frame = createFrame(640, 360, 20, 24, 30);
     // Vertical bar at x=[100..116), y=[20..340) flush against checkerboard at x=116
     fillRect(frame, 100, 20, 16, 320, 235, 235, 235);
@@ -262,7 +275,10 @@ describe("snap-expand", () => {
     const snapped = snapDragRectToEdges(frame, raw, { searchRadiusPx: 6 });
 
     expect(snapped.x).toBeCloseTo(100 / 640 - DEFAULT_OUTER_BLEED_NORM, 4);
-    expect(snapped.x + snapped.w).toBeLessThanOrEqual(116 / 640);
+    expect(snapped.x + snapped.w).toBeCloseTo(
+      116 / 640 + DEFAULT_FLUSH_SEAM_OVERLAP_NORM,
+      4,
+    );
     expect(snapped.y).toBeCloseTo(20 / 360 - DEFAULT_MINOR_BLEED_NORM, 4);
     expect(snapped.y + snapped.h).toBeCloseTo(340 / 360 + DEFAULT_MINOR_BLEED_NORM, 4);
   });

@@ -21,12 +21,20 @@ import type { FrameBuffer, NormalizedRect, PixelRect, RgbColor, SnapResult } fro
 export const DEFAULT_OUTER_BLEED_NORM = 0.0007;
 /** Default normalized bleed on minor/end edges (~0.4 px at 1080px height). */
 export const DEFAULT_MINOR_BLEED_NORM = 0.0004;
+/** Flush / near-flush board seam overlap (~1.7 px at 1080p), matching CV auto-detection on chroma-bleed seams. */
+export const DEFAULT_FLUSH_SEAM_OVERLAP_NORM = 0.0009;
+/** Maximum normalized gap between bar and adjacent chessboard treated as flush / near-flush. */
+const FLUSH_SEAM_MAX_GAP_NORM = 0.0025;
+const BOARD_MIN_SCORE = 60;
+const BOARD_MIN_ALTERNATIONS = 2;
 
 export interface SnapExpandOptions {
   /** Resolution-normalized outward bleed on outer backdrop edge (default 0.0007). */
   outerBleedNorm?: number;
   /** Resolution-normalized outward bleed on top/bottom or non-major ends (default 0.0004). */
   minorBleedNorm?: number;
+  /** Resolution-normalized overlap on flush board-facing seams (default 0.0009). */
+  flushSeamOverlapNorm?: number;
   /** Maximum fraction of frame width considered for vertical eval bar expansion (default 0.10). */
   maxBarWidthFrac?: number;
   /** Maximum fraction of frame width/height for general box snap (default 0.55 / 0.98). */
@@ -45,6 +53,8 @@ export interface MagneticDragOptions {
   outerBleedNorm?: number;
   /** Resolution-normalized outward bleed on minor/end edges (default 0.0004). */
   minorBleedNorm?: number;
+  /** Resolution-normalized overlap on flush board-facing seams (default 0.0009). */
+  flushSeamOverlapNorm?: number;
 }
 
 function readRgb(frame: FrameBuffer, x: number, y: number): RgbColor {
@@ -574,6 +584,7 @@ function horizontalEdgeStrength(frame: FrameBuffer, y: number, x0: number, x1: n
 interface BoardProfileScore {
   score: number;
   alternations: number;
+  minMatchGapPx: number | null;
 }
 
 interface AdjacentBoardFlags {
@@ -581,6 +592,10 @@ interface AdjacentBoardFlags {
   rightIsBoard: boolean;
   topIsBoard: boolean;
   bottomIsBoard: boolean;
+  leftFlush: boolean;
+  rightFlush: boolean;
+  topFlush: boolean;
+  bottomFlush: boolean;
 }
 
 function lumaAt(frame: FrameBuffer, x: number, y: number): number {
@@ -603,7 +618,7 @@ function ceil4(value: number): number {
  * variance. Smooth studio gradients and single webcam transitions score near 0 alternations,
  * while an 8-square chessboard edge yields periodic high-contrast sign-flipping transitions.
  */
-function scoreBoardLuminanceProfile(profile: number[]): BoardProfileScore {
+function scoreBoardLuminanceProfile(profile: number[]): { score: number; alternations: number } {
   const n = profile.length;
   if (n < 16) {
     return { score: 0, alternations: 0 };
@@ -658,9 +673,9 @@ function bestVerticalSideBoardScore(
   bottom: number,
 ): BoardProfileScore {
   const height = bottom - top + 1;
-  if (height < 16) return { score: 0, alternations: 0 };
+  if (height < 16) return { score: 0, alternations: 0, minMatchGapPx: null };
 
-  let best: BoardProfileScore = { score: 0, alternations: 0 };
+  let best: BoardProfileScore = { score: 0, alternations: 0, minMatchGapPx: null };
   const profile: number[] = new Array(height);
 
   for (let offset = 1; offset <= 4; offset++) {
@@ -673,7 +688,15 @@ function bestVerticalSideBoardScore(
 
     const res = scoreBoardLuminanceProfile(profile);
     if (res.score > best.score) {
-      best = res;
+      best.score = res.score;
+      best.alternations = res.alternations;
+    }
+    if (
+      best.minMatchGapPx === null &&
+      res.alternations >= BOARD_MIN_ALTERNATIONS &&
+      res.score >= BOARD_MIN_SCORE
+    ) {
+      best.minMatchGapPx = offset - 1;
     }
   }
 
@@ -689,9 +712,9 @@ function bestHorizontalSideBoardScore(
   bottom: number,
 ): BoardProfileScore {
   const width = right - left + 1;
-  if (width < 16) return { score: 0, alternations: 0 };
+  if (width < 16) return { score: 0, alternations: 0, minMatchGapPx: null };
 
-  let best: BoardProfileScore = { score: 0, alternations: 0 };
+  let best: BoardProfileScore = { score: 0, alternations: 0, minMatchGapPx: null };
   const profile: number[] = new Array(width);
 
   for (let offset = 1; offset <= 4; offset++) {
@@ -704,7 +727,15 @@ function bestHorizontalSideBoardScore(
 
     const res = scoreBoardLuminanceProfile(profile);
     if (res.score > best.score) {
-      best = res;
+      best.score = res.score;
+      best.alternations = res.alternations;
+    }
+    if (
+      best.minMatchGapPx === null &&
+      res.alternations >= BOARD_MIN_ALTERNATIONS &&
+      res.score >= BOARD_MIN_SCORE
+    ) {
+      best.minMatchGapPx = offset - 1;
     }
   }
 
@@ -712,7 +743,8 @@ function bestHorizontalSideBoardScore(
 }
 
 /**
- * Detect which side(s) of a snapped region border a chessboard along the major axis.
+ * Detect which side(s) of a snapped region border a chessboard along the major axis,
+ * and whether each board-facing boundary is flush / near-flush (`gapNorm <= 0.0025`).
  */
 function detectAdjacentBoardSides(
   frame: FrameBuffer,
@@ -726,67 +758,71 @@ function detectAdjacentBoardSides(
   const bh = bottom - top + 1;
   const isVerticalAxis = kind === "vertical-bar" || (kind === "box" && bh >= bw);
 
-  const BOARD_MIN_SCORE = 60;
-  const BOARD_MIN_ALTERNATIONS = 2;
+  const isFlushGap = (gapPx: number | null, frameDim: number): boolean =>
+    gapPx !== null && gapPx / Math.max(1, frameDim) <= FLUSH_SEAM_MAX_GAP_NORM;
 
   if (isVerticalAxis) {
     const leftStats = bestVerticalSideBoardScore(frame, "left", left, right, top, bottom);
     const rightStats = bestVerticalSideBoardScore(frame, "right", left, right, top, bottom);
 
-    const leftCandidate =
+    let leftIsBoard =
       leftStats.alternations >= BOARD_MIN_ALTERNATIONS && leftStats.score >= BOARD_MIN_SCORE;
-    const rightCandidate =
+    let rightIsBoard =
       rightStats.alternations >= BOARD_MIN_ALTERNATIONS && rightStats.score >= BOARD_MIN_SCORE;
 
-    if (leftCandidate && rightCandidate) {
-      // If one side clearly dominates, pick that side; if truly dual-board, guard both.
+    if (leftIsBoard && rightIsBoard) {
       if (rightStats.score > leftStats.score * 1.4 + 15) {
-        return { leftIsBoard: false, rightIsBoard: true, topIsBoard: false, bottomIsBoard: false };
+        leftIsBoard = false;
+      } else if (leftStats.score > rightStats.score * 1.4 + 15) {
+        rightIsBoard = false;
       }
-      if (leftStats.score > rightStats.score * 1.4 + 15) {
-        return { leftIsBoard: true, rightIsBoard: false, topIsBoard: false, bottomIsBoard: false };
-      }
-      return { leftIsBoard: true, rightIsBoard: true, topIsBoard: false, bottomIsBoard: false };
     }
 
     return {
-      leftIsBoard: leftCandidate,
-      rightIsBoard: rightCandidate,
+      leftIsBoard,
+      rightIsBoard,
       topIsBoard: false,
       bottomIsBoard: false,
+      leftFlush: leftIsBoard && isFlushGap(leftStats.minMatchGapPx, frame.width),
+      rightFlush: rightIsBoard && isFlushGap(rightStats.minMatchGapPx, frame.width),
+      topFlush: false,
+      bottomFlush: false,
     };
   }
 
   const topStats = bestHorizontalSideBoardScore(frame, "top", left, right, top, bottom);
   const bottomStats = bestHorizontalSideBoardScore(frame, "bottom", left, right, top, bottom);
 
-  const topCandidate =
+  let topIsBoard =
     topStats.alternations >= BOARD_MIN_ALTERNATIONS && topStats.score >= BOARD_MIN_SCORE;
-  const bottomCandidate =
+  let bottomIsBoard =
     bottomStats.alternations >= BOARD_MIN_ALTERNATIONS && bottomStats.score >= BOARD_MIN_SCORE;
 
-  if (topCandidate && bottomCandidate) {
+  if (topIsBoard && bottomIsBoard) {
     if (bottomStats.score > topStats.score * 1.4 + 15) {
-      return { leftIsBoard: false, rightIsBoard: false, topIsBoard: false, bottomIsBoard: true };
+      topIsBoard = false;
+    } else if (topStats.score > bottomStats.score * 1.4 + 15) {
+      bottomIsBoard = false;
     }
-    if (topStats.score > bottomStats.score * 1.4 + 15) {
-      return { leftIsBoard: false, rightIsBoard: false, topIsBoard: true, bottomIsBoard: false };
-    }
-    return { leftIsBoard: false, rightIsBoard: false, topIsBoard: true, bottomIsBoard: true };
   }
 
   return {
     leftIsBoard: false,
     rightIsBoard: false,
-    topIsBoard: topCandidate,
-    bottomIsBoard: bottomCandidate,
+    topIsBoard,
+    bottomIsBoard,
+    leftFlush: false,
+    rightFlush: false,
+    topFlush: topIsBoard && isFlushGap(topStats.minMatchGapPx, frame.height),
+    bottomFlush: bottomIsBoard && isFlushGap(bottomStats.minMatchGapPx, frame.height),
   };
 }
 
 /**
  * Apply asymmetric, board-aware, resolution-normalized outward bleed to inclusive pixel bounds
  * [left, top, right, bottom]:
- * - Board-facing edge: strictly 0 bleed (rounded inward if needed so it NEVER crosses into the board).
+ * - Flush board-facing edge: bounded `0.0009` seam overlap matching auto-detection to hide YUV chroma bleed without touching rank digits.
+ * - Gapped board-facing edge: strictly 0 bleed (rounded inward if needed so it NEVER crosses into the board).
  * - Outer backdrop edge: tiny normalized bleed (default 0.0007, ~1.3 px at 1080p).
  * - Non-major / end edges: minimal normalized bleed (default 0.0004, ~0.4 px at 1080p).
  */
@@ -799,6 +835,7 @@ function applyAsymmetricNormalizedBleed(
   kind: SnapResult["kind"],
   outerBleedNorm: number,
   minorBleedNorm: number,
+  flushSeamOverlapNorm: number,
 ): NormalizedRect | null {
   const bw = right - left + 1;
   const bh = bottom - top + 1;
@@ -808,23 +845,31 @@ function applyAsymmetricNormalizedBleed(
 
   const leftBleed = isVerticalAxis
     ? board.leftIsBoard
-      ? 0
+      ? board.leftFlush
+        ? flushSeamOverlapNorm
+        : 0
       : outerBleedNorm
     : minorBleedNorm;
   const rightBleed = isVerticalAxis
     ? board.rightIsBoard
-      ? 0
+      ? board.rightFlush
+        ? flushSeamOverlapNorm
+        : 0
       : outerBleedNorm
     : minorBleedNorm;
   const topBleed = isVerticalAxis
     ? minorBleedNorm
     : board.topIsBoard
-      ? 0
+      ? board.topFlush
+        ? flushSeamOverlapNorm
+        : 0
       : outerBleedNorm;
   const bottomBleed = isVerticalAxis
     ? minorBleedNorm
     : board.bottomIsBoard
-      ? 0
+      ? board.bottomFlush
+        ? flushSeamOverlapNorm
+        : 0
       : outerBleedNorm;
 
   const rawX1 = clamp(left / frame.width - leftBleed, 0, 1);
@@ -832,11 +877,11 @@ function applyAsymmetricNormalizedBleed(
   const rawY1 = clamp(top / frame.height - topBleed, 0, 1);
   const rawY2 = clamp((bottom + 1) / frame.height + bottomBleed, 0, 1);
 
-  // Round board-facing edges strictly non-encroaching (ceil for left/top, floor for right/bottom).
-  const x1 = board.leftIsBoard ? ceil4(rawX1) : round4(rawX1);
-  const x2 = board.rightIsBoard ? floor4(rawX2) : round4(rawX2);
-  const y1 = board.topIsBoard ? ceil4(rawY1) : round4(rawY1);
-  const y2 = board.bottomIsBoard ? floor4(rawY2) : round4(rawY2);
+  // Round gapped board-facing edges strictly non-encroaching; round flush seam overlaps cleanly to 4 decimals.
+  const x1 = board.leftIsBoard && !board.leftFlush ? ceil4(rawX1) : round4(rawX1);
+  const x2 = board.rightIsBoard && !board.rightFlush ? floor4(rawX2) : round4(rawX2);
+  const y1 = board.topIsBoard && !board.topFlush ? ceil4(rawY1) : round4(rawY1);
+  const y2 = board.bottomIsBoard && !board.bottomFlush ? floor4(rawY2) : round4(rawY2);
 
   return normalizeRect({
     x: x1,
@@ -854,6 +899,7 @@ function finalizeSnap(
   bottom: number,
   outerBleedNorm: number,
   minorBleedNorm: number,
+  flushSeamOverlapNorm: number,
   confidence: number,
   kind: SnapResult["kind"],
 ): SnapResult {
@@ -866,6 +912,7 @@ function finalizeSnap(
     kind,
     outerBleedNorm,
     minorBleedNorm,
+    flushSeamOverlapNorm,
   );
 
   if (!rect) {
@@ -921,6 +968,11 @@ export function snapExpandFromPoint(
 
   const outerBleedNorm = clamp(options?.outerBleedNorm ?? DEFAULT_OUTER_BLEED_NORM, 0, 0.004);
   const minorBleedNorm = clamp(options?.minorBleedNorm ?? DEFAULT_MINOR_BLEED_NORM, 0, 0.002);
+  const flushSeamOverlapNorm = clamp(
+    options?.flushSeamOverlapNorm ?? DEFAULT_FLUSH_SEAM_OVERLAP_NORM,
+    0,
+    0.002,
+  );
   const maxBarWidthFrac = options?.maxBarWidthFrac ?? 0.1;
   const maxBoxWidthFrac = options?.maxBoxWidthFrac ?? 0.55;
   const maxBoxHeightFrac = options?.maxBoxHeightFrac ?? 0.98;
@@ -986,6 +1038,7 @@ export function snapExpandFromPoint(
         expanded.bottom,
         outerBleedNorm,
         minorBleedNorm,
+        flushSeamOverlapNorm,
         expanded.confidence,
         "vertical-bar",
       );
@@ -1006,6 +1059,7 @@ export function snapExpandFromPoint(
         vBottom,
         outerBleedNorm,
         minorBleedNorm,
+        flushSeamOverlapNorm,
         expanded.confidence,
         "horizontal-bar",
       );
@@ -1044,6 +1098,7 @@ export function snapExpandFromPoint(
         vBottom,
         outerBleedNorm,
         minorBleedNorm,
+        flushSeamOverlapNorm,
         confidence,
         "box",
       );
@@ -1077,6 +1132,11 @@ export function snapDragRectToEdges(
   const threshold = options?.edgeThreshold ?? 22;
   const outerBleedNorm = clamp(options?.outerBleedNorm ?? DEFAULT_OUTER_BLEED_NORM, 0, 0.004);
   const minorBleedNorm = clamp(options?.minorBleedNorm ?? DEFAULT_MINOR_BLEED_NORM, 0, 0.002);
+  const flushSeamOverlapNorm = clamp(
+    options?.flushSeamOverlapNorm ?? DEFAULT_FLUSH_SEAM_OVERLAP_NORM,
+    0,
+    0.002,
+  );
 
   let x0 = box.x;
   let y0 = box.y;
@@ -1149,6 +1209,7 @@ export function snapDragRectToEdges(
     kind,
     outerBleedNorm,
     minorBleedNorm,
+    flushSeamOverlapNorm,
   );
 
   return snapped ?? normalized;

@@ -11,9 +11,7 @@ import type {
   CachedRoiEntry,
   LayoutVariant,
   MaskDefinition,
-  MaskRole,
   NormalizedRect,
-  PixelRect,
 } from "../types.js";
 import { MAX_ROIS_PER_CACHED_CHANNEL } from "./schema.js";
 
@@ -208,79 +206,4 @@ export class VerifiedManualMaskTracker {
   isVisible(maskId: string): boolean {
     return this.states.get(maskId)?.visible === true;
   }
-}
-
-export interface GuessTargetCandidate {
-  readonly id: string;
-  readonly role: MaskRole;
-  readonly rect: NormalizedRect;
-  readonly cssRect: PixelRect | null;
-  readonly hovered?: boolean;
-  readonly peeking?: boolean;
-}
-
-function pointToRectDistance(px: number, py: number, box: PixelRect): number {
-  const dx = Math.max(box.x - px, 0, px - (box.x + box.width));
-  const dy = Math.max(box.y - py, 0, py - (box.y + box.height));
-  return Math.hypot(dx, dy);
-}
-
-/**
- * Select the target `eval` mask for a Guess-the-Eval hotkey press when 1+ eval masks are active:
- * 1. Hovered unpeeked eval mask (if pointer is directly on one).
- * 2. Nearest unpeeked eval mask within `proximityRadiusPx` of the pointer.
- * 3. Otherwise, the largest unpeeked eval mask by normalized area (`w * h`).
- */
-export function selectGuessTargetEvalMask<T extends GuessTargetCandidate>(
-  candidates: readonly T[],
-  pointerPos: { x: number; y: number } | null,
-  proximityRadiusPx = 44,
-): T | null {
-  const eligible = candidates.filter((c) => c.role === "eval" && !c.peeking);
-  if (eligible.length === 0) return null;
-
-  const area = (c: T): number => c.rect.w * c.rect.h;
-
-  // 1. Direct hover takes priority.
-  const hovered = eligible.filter((c) => c.hovered === true);
-  if (hovered.length > 0) {
-    hovered.sort((a, b) => area(b) - area(a));
-    return hovered[0]!;
-  }
-
-  // 2. Nearest eval mask within proximityRadiusPx of the pointer.
-  if (pointerPos) {
-    let bestNear: T | null = null;
-    let bestDist = Infinity;
-    for (const cand of eligible) {
-      if (!cand.cssRect) continue;
-      const dist = pointToRectDistance(pointerPos.x, pointerPos.y, cand.cssRect);
-      if (dist <= proximityRadiusPx) {
-        if (
-          bestNear === null ||
-          dist < bestDist - 0.5 ||
-          (Math.abs(dist - bestDist) <= 0.5 && area(cand) > area(bestNear))
-        ) {
-          bestDist = dist;
-          bestNear = cand;
-        }
-      }
-    }
-    if (bestNear) {
-      return bestNear;
-    }
-  }
-
-  // 3. Fallback: largest eval mask by area (w * h).
-  let largest = eligible[0]!;
-  let largestArea = area(largest);
-  for (let i = 1; i < eligible.length; i++) {
-    const cand = eligible[i]!;
-    const a = area(cand);
-    if (a > largestArea) {
-      largestArea = a;
-      largest = cand;
-    }
-  }
-  return largest;
 }

@@ -4,6 +4,7 @@
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  */
 
+import { computeBoundedFrameSize } from "../../core/geometry/content-rect.js";
 import {
   getProbePattern,
   PROBE_HEIGHT,
@@ -43,9 +44,20 @@ function createSurface(width: number, height: number): ScratchSurface | null {
   return null;
 }
 
+interface PausedFrameCache {
+  video: HTMLVideoElement;
+  currentTime: number;
+  videoWidth: number;
+  videoHeight: number;
+  width: number;
+  height: number;
+  buffer: FrameBuffer;
+}
+
 export class FrameSampler {
   private status: CanvasProbeStatus = "ok";
   private surface: ScratchSurface | null = null;
+  private pausedCache: PausedFrameCache | null = null;
   private onDegradedCallback?: (status: CanvasProbeStatus) => void;
 
   constructor(onDegraded?: (status: CanvasProbeStatus) => void) {
@@ -98,12 +110,13 @@ export class FrameSampler {
 
   /**
    * Capture a downscaled RGBA FrameBuffer directly from the intrinsic decoded video frame.
-   * Returns null when the video is not decodable or canvas readback is blocked/shielded.
+   * Caps both width and height (default 640x360) and reuses the cached FrameBuffer while
+   * `video.paused` and `video.currentTime` are unchanged.
    */
   captureVideoFrame(
     video: HTMLVideoElement,
     maxWidth = 640,
-    maxHeight?: number,
+    maxHeight = 360,
   ): FrameBuffer | null {
     if (this.status !== "ok") {
       return null;
@@ -114,13 +127,60 @@ export class FrameSampler {
     }
 
     const scaleW = video.videoWidth > maxWidth ? maxWidth / video.videoWidth : 1;
-    const scaleH =
-      maxHeight !== undefined && video.videoHeight > maxHeight
-        ? maxHeight / video.videoHeight
-        : 1;
+    const scaleH = video.videoHeight > maxHeight ? maxHeight / video.videoHeight : 1;
     const scale = Math.min(scaleW, scaleH);
     const width = Math.max(1, Math.round(video.videoWidth * scale));
     const height = Math.max(1, Math.round(video.videoHeight * scale));
+
+    return this.captureVideoFrameExact(video, width, height);
+  }
+
+  /**
+   * Capture an orientation-aware downscaled FrameBuffer bounded by long/short edge
+   * (480x270 landscape, 270x480 portrait) for CV detection and verification.
+   */
+  captureVideoFrameBounded(
+    video: HTMLVideoElement,
+    maxLongEdge = 480,
+    maxShortEdge = 270,
+  ): FrameBuffer | null {
+    if (this.status !== "ok") {
+      return null;
+    }
+
+    if (video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+      return null;
+    }
+
+    const size = computeBoundedFrameSize(
+      video.videoWidth,
+      video.videoHeight,
+      maxLongEdge,
+      maxShortEdge,
+    );
+    if (!size) return null;
+
+    return this.captureVideoFrameExact(video, size.width, size.height);
+  }
+
+  private captureVideoFrameExact(
+    video: HTMLVideoElement,
+    width: number,
+    height: number,
+  ): FrameBuffer | null {
+    if (
+      video.paused &&
+      !video.seeking &&
+      this.pausedCache &&
+      this.pausedCache.video === video &&
+      this.pausedCache.currentTime === video.currentTime &&
+      this.pausedCache.videoWidth === video.videoWidth &&
+      this.pausedCache.videoHeight === video.videoHeight &&
+      this.pausedCache.width === width &&
+      this.pausedCache.height === height
+    ) {
+      return this.pausedCache.buffer;
+    }
 
     if (!this.surface) {
       this.surface = createSurface(width, height);
@@ -138,11 +198,25 @@ export class FrameSampler {
     try {
       this.surface.ctx.drawImage(video, 0, 0, width, height);
       const img = this.surface.ctx.getImageData(0, 0, width, height);
-      return {
+      const buffer: FrameBuffer = {
         data: img.data,
         width: img.width,
         height: img.height,
       };
+      if (video.paused && !video.seeking) {
+        this.pausedCache = {
+          video,
+          currentTime: video.currentTime,
+          videoWidth: video.videoWidth,
+          videoHeight: video.videoHeight,
+          width,
+          height,
+          buffer,
+        };
+      } else {
+        this.pausedCache = null;
+      }
+      return buffer;
     } catch {
       // SecurityError from CORS-tainted video or privacy shield restriction.
       this.markDegraded("tainted");
@@ -152,12 +226,14 @@ export class FrameSampler {
 
   dispose(): void {
     this.surface = null;
+    this.pausedCache = null;
   }
 
   private markDegraded(next: CanvasProbeStatus): void {
     if (this.status === next) return;
     this.status = next;
     this.surface = null;
+    this.pausedCache = null;
     this.onDegradedCallback?.(next);
   }
 }

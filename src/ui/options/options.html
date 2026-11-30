@@ -32,11 +32,11 @@
             </label>
           </div>
 
-          <div class="kb-check-row">
+          <div id="opt-auto-detect-row" class="kb-check-row">
             <input id="opt-auto-detect" type="checkbox" name="autoDetectEnabled" class="kb-checkbox" />
             <label for="opt-auto-detect" class="kb-check-label">
               <strong>Auto-Detect Eval Bars</strong>
-              <span>Automatically find vertical eval bars and fade masks out during camera cuts (runs locally)</span>
+              <span id="opt-auto-detect-desc">Automatically find vertical eval bars and fade masks out during camera cuts (runs locally)</span>
             </label>
           </div>
 
@@ -119,7 +119,7 @@
           <div class="kb-field-row">
             <div class="kb-field-info">
               <label for="opt-peek-duration" class="kb-field-label">Click-to-Peek Duration</label>
-              <span id="opt-peek-duration-hint" class="kb-hint">How long a clicked mask stays revealed before auto-rehiding (500–15000 ms).</span>
+              <span id="opt-peek-duration-hint" class="kb-hint">How long a clicked mask stays revealed before auto-rehiding (500-15000 ms).</span>
             </div>
             <div class="kb-range-wrap">
               <input
@@ -136,14 +136,6 @@
           </div>
 
           <div class="kb-check-row">
-            <input id="opt-peek-hovered-board" type="checkbox" name="peekHoveredBoardOnly" class="kb-checkbox" />
-            <label for="opt-peek-hovered-board" class="kb-check-label">
-              <strong>Peek hovered board only</strong>
-              <span>Multi-board streams: E targets hovered board</span>
-            </label>
-          </div>
-
-          <div class="kb-check-row">
             <input id="opt-hover-peek" type="checkbox" name="hoverPeekEnabled" class="kb-checkbox" />
             <label for="opt-hover-peek" class="kb-check-label">
               <strong>Hover-to-Peek (opt-in)</strong>
@@ -151,17 +143,17 @@
             </label>
           </div>
 
-          <div class="kb-field-row kb-field-row--indented">
+          <div id="opt-hover-delay-row" class="kb-field-row kb-field-row--indented" hidden>
             <div class="kb-field-info">
               <label for="opt-hover-delay" class="kb-field-label">Hover Dwell Delay</label>
-              <span id="opt-hover-delay-hint" class="kb-hint">Time before hover reveals the mask (50–3000 ms).</span>
+              <span id="opt-hover-delay-hint" class="kb-hint">Time before hover reveals the mask (150-3000 ms).</span>
             </div>
             <div class="kb-range-wrap">
               <input
                 id="opt-hover-delay"
                 type="range"
                 name="hoverPeekDelayMs"
-                min="50"
+                min="150"
                 max="3000"
                 step="50"
                 aria-describedby="opt-hover-delay-hint"
@@ -260,7 +252,7 @@
             </div>
 
             <div class="kb-import-actions">
-              <button type="submit" class="kb-btn kb-btn--primary">Import Preset</button>
+              <button id="kb-import-submit" type="submit" class="kb-btn kb-btn--primary">Import Preset</button>
               <p id="kb-import-status" class="kb-inline-msg" role="status" aria-live="polite"></p>
             </div>
           </form>
@@ -276,6 +268,44 @@
             No channel presets saved yet. Draw a mask on YouTube or Twitch, or import a <code>KB1:</code> Share Code above.
           </p>
           <ul id="kb-presets-list" class="kb-presets-list"></ul>
+        </section>
+
+        <section class="kb-card">
+          <h2 class="kb-card-title">Maintenance</h2>
+          <div class="kb-field-row">
+            <div class="kb-field-info">
+              <span class="kb-field-label">Cached Auto-Detections</span>
+              <span class="kb-hint">
+                Clears locally cached eval-bar positions so channels re-scan fresh on next visit. Saved presets are kept.
+              </span>
+            </div>
+            <button
+              id="opt-clear-cache"
+              type="button"
+              class="kb-btn kb-btn--secondary"
+              aria-label="Clear cached auto-detections"
+            >
+              Clear Cached Detections
+            </button>
+          </div>
+          <div class="kb-divider"></div>
+          <div class="kb-field-row">
+            <div class="kb-field-info">
+              <span class="kb-field-label">Reset Settings</span>
+              <span class="kb-hint">
+                Restores all preferences and channel rules to defaults. Saved channel presets are kept.
+              </span>
+            </div>
+            <button
+              id="opt-reset-defaults"
+              type="button"
+              class="kb-btn kb-btn--danger"
+              aria-label="Reset settings to defaults"
+            >
+              Reset Settings to Defaults
+            </button>
+          </div>
+          <p id="opt-maint-status" class="kb-inline-msg" role="status" aria-live="polite"></p>
         </section>
       </main>
 

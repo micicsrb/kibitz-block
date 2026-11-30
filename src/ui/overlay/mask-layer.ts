@@ -7,11 +7,12 @@
 
 import { projectNormalizedRectToCss } from "../../core/geometry/content-rect.js";
 import { DEFAULT_SOLID_COLORS, resolveEffectiveFill } from "../../core/presets/schema.js";
-import { computeRimFill } from "../../core/sampling/rim-fill.js";
+import { colorLuminanceDelta, computeRimFill } from "../../core/sampling/rim-fill.js";
 import type {
   FrameBuffer,
   MaskDefinition,
   PixelRect,
+  RgbColor,
   RimFillResult,
   UserSettings,
 } from "../../core/types.js";
@@ -25,6 +26,7 @@ interface MaskNodeEntry {
   canvas: HTMLCanvasElement | null;
   cssRect: PixelRect | null;
   fillKey: string;
+  lastRimColor: RgbColor | null;
 }
 
 export interface MaskLayerCallbacks {
@@ -36,10 +38,6 @@ type MaskLayerSettings = Pick<
   UserSettings,
   "defaultSolidVariant" | "streamerMode" | "peekKey" | "hoverPeekEnabled" | "guessEvalEnabled"
 >;
-
-function roleLabel(role: MaskDefinition["role"]): string {
-  return role === "eval" ? "Evaluation bar" : "Masked region";
-}
 
 export class MaskLayer {
   private container: HTMLDivElement;
@@ -126,15 +124,6 @@ export class MaskLayer {
     return this.entries.get(maskId)?.cssRect ?? null;
   }
 
-  getFirstEvalMask(): { mask: MaskDefinition; cssRect: PixelRect | null } | null {
-    for (const entry of this.entries.values()) {
-      if (entry.mask.role === "eval") {
-        return { mask: entry.mask, cssRect: entry.cssRect };
-      }
-    }
-    return null;
-  }
-
   getMaskCandidates(): Array<{
     mask: MaskDefinition;
     cssRect: PixelRect | null;
@@ -149,14 +138,6 @@ export class MaskLayer {
       });
     }
     return out;
-  }
-
-  getEvalMaskCandidates(): Array<{
-    mask: MaskDefinition;
-    cssRect: PixelRect | null;
-    hovered: boolean;
-  }> {
-    return this.getMaskCandidates().filter((entry) => entry.mask.role === "eval");
   }
 
   getLastPointerInHost(): { x: number; y: number } | null {
@@ -244,6 +225,7 @@ export class MaskLayer {
           canvas: null,
           cssRect: null,
           fillKey: "",
+          lastRimColor: null,
         };
         this.entries.set(mask.id, entry);
       } else {
@@ -315,7 +297,49 @@ export class MaskLayer {
     this.fillEpoch += 1;
     for (const entry of this.entries.values()) {
       entry.fillKey = "";
+      entry.lastRimColor = null;
     }
+  }
+
+  /**
+   * Check whether any `"sampled"` (Match) mask's outer-rim color has shifted noticeably
+   * (e.g. after a dark video fade-in or large scene change) and refresh those masks cleanly.
+   */
+  refreshStaleRimFills(
+    probeFrame: FrameBuffer,
+    captureCrispFrame: () => FrameBuffer | null,
+    options?: { force?: boolean; minLuminanceDelta?: number },
+  ): boolean {
+    if (this.canvasDegraded || this.entries.size === 0) return false;
+    const force = Boolean(options?.force);
+    const minLuminanceDelta = options?.minLuminanceDelta ?? 14;
+
+    const staleEntries: Array<{ entry: MaskNodeEntry; boardSide: "left" | "right" | "auto" }> = [];
+    for (const entry of this.entries.values()) {
+      const effective = resolveEffectiveFill(entry.mask, this.settings, this.canvasDegraded);
+      if (effective.style !== "sampled") continue;
+      const boardSide = entry.mask.boardSide ?? "auto";
+      if (force || !entry.lastRimColor) {
+        staleEntries.push({ entry, boardSide });
+        continue;
+      }
+      const probeRim = computeRimFill(probeFrame, entry.mask.rect, { boardSide });
+      if (
+        probeRim.mode !== "fallback" &&
+        colorLuminanceDelta(entry.lastRimColor, probeRim.color) >= minLuminanceDelta
+      ) {
+        staleEntries.push({ entry, boardSide });
+      }
+    }
+
+    if (staleEntries.length === 0) return false;
+
+    const crispFrame = captureCrispFrame() ?? probeFrame;
+    for (const { entry, boardSide } of staleEntries) {
+      const rimResult = computeRimFill(crispFrame, entry.mask.rect, { boardSide });
+      this.applyRimFillResult(entry, rimResult);
+    }
+    return true;
   }
 
   /**
@@ -387,20 +411,11 @@ export class MaskLayer {
   }
 
   private applyInteractivityAttributes(): void {
-    const keyDisplay = this.settings.peekKey.toUpperCase();
     for (const entry of this.entries.values()) {
       entry.el.classList.toggle("kb-mask--streamer", this.settings.streamerMode);
-      if (this.settings.streamerMode) {
-        entry.el.removeAttribute("role");
-        entry.el.removeAttribute("aria-label");
-      } else {
-        entry.el.setAttribute("role", "button");
-        const base = entry.mask.label ?? roleLabel(entry.mask.role);
-        entry.el.setAttribute(
-          "aria-label",
-          `${base} hidden. Click or hold ${keyDisplay} to peek.`,
-        );
-      }
+      // Plain non-focusable overlay divs must not carry role="button" or orphaned aria-labels.
+      entry.el.removeAttribute("role");
+      entry.el.removeAttribute("aria-label");
     }
   }
 
@@ -443,6 +458,7 @@ export class MaskLayer {
   }
 
   private applyBlurFill(entry: MaskNodeEntry): void {
+    entry.lastRimColor = null;
     if (entry.canvas) {
       entry.canvas.remove();
       entry.canvas = null;
@@ -452,6 +468,7 @@ export class MaskLayer {
   }
 
   private applySolidFill(entry: MaskNodeEntry, cssColor: string): void {
+    entry.lastRimColor = null;
     entry.el.classList.remove("kb-mask--blur");
     if (entry.canvas) {
       entry.canvas.remove();
@@ -468,6 +485,7 @@ export class MaskLayer {
         entry,
         `rgb(${result.color.r}, ${result.color.g}, ${result.color.b})`,
       );
+      entry.lastRimColor = result.color;
       return;
     }
 
@@ -488,6 +506,7 @@ export class MaskLayer {
         imgData.data.set(result.strip);
         ctx.putImageData(imgData, 0, 0);
         entry.el.style.backgroundColor = `rgb(${result.color.r}, ${result.color.g}, ${result.color.b})`;
+        entry.lastRimColor = result.color;
         return;
       }
     }

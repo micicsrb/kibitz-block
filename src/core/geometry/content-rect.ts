@@ -215,3 +215,36 @@ export function projectNormalizedRectToFrameRect(
 
   return { x: fx, y: fy, width: fw, height: fh };
 }
+
+/**
+ * Compute orientation-aware downscaled capture dimensions bounded by long/short edge
+ * (`maxLongEdge` x `maxShortEdge` for landscape, `maxShortEdge` x `maxLongEdge` for portrait).
+ * Ensures portrait 9:16 videos analyze at 270x480 instead of squashing to 152x270.
+ */
+export function computeBoundedFrameSize(
+  videoWidth: number,
+  videoHeight: number,
+  maxLongEdge = 480,
+  maxShortEdge = 270,
+): { width: number; height: number } | null {
+  if (
+    !Number.isFinite(videoWidth) ||
+    !Number.isFinite(videoHeight) ||
+    videoWidth <= 0 ||
+    videoHeight <= 0 ||
+    maxLongEdge <= 0 ||
+    maxShortEdge <= 0
+  ) {
+    return null;
+  }
+
+  const isPortrait = videoHeight > videoWidth;
+  const maxW = isPortrait ? maxShortEdge : maxLongEdge;
+  const maxH = isPortrait ? maxLongEdge : maxShortEdge;
+  const scale = Math.min(1, maxW / videoWidth, maxH / videoHeight);
+
+  return {
+    width: Math.max(1, Math.round(videoWidth * scale)),
+    height: Math.max(1, Math.round(videoHeight * scale)),
+  };
+}

@@ -58,6 +58,8 @@ export interface PageStatus {
   autoMaskCount: number;
   autoDetectActive: boolean;
   autoDetectPhase: TemporalTrackerPhase;
+  suppressedAutoCount: number;
+  storageNotice: string | null;
   selecting: boolean;
   canvasReadback: CanvasProbeStatus;
   defaultMaskStyle: MaskFillStyle;
@@ -87,13 +89,8 @@ export type PopupToContentMessage =
     }
   | { type: "KB_TOGGLE_MASK_HIDDEN"; maskId: string; scope: MaskScope; hidden: boolean }
   | { type: "KB_HIGHLIGHT_MASK"; maskId: string | null }
-  | { type: "KB_DELETE_MASK"; maskId: string; scope: MaskScope }
+  | { type: "KB_DELETE_MASK"; maskId: string; scope: "channel" | "session" }
   | { type: "KB_CLEAR_CHANNEL_MASKS" }
-  | {
-      type: "KB_SET_FILL_STYLE";
-      style: MaskFillStyle;
-      solidVariant?: SolidColorVariant;
-    }
   | { type: "KB_TOGGLE_TAB_ACTIVE" }
   | { type: "KB_SET_CHANNEL_RULE"; rule: ChannelRule | null }
   | { type: "KB_UPDATE_SETTINGS"; patch: Partial<UserSettings> };
@@ -118,7 +115,6 @@ const POPUP_MESSAGE_TYPES = new Set<PopupToContentMessage["type"]>([
   "KB_HIGHLIGHT_MASK",
   "KB_DELETE_MASK",
   "KB_CLEAR_CHANNEL_MASKS",
-  "KB_SET_FILL_STYLE",
   "KB_TOGGLE_TAB_ACTIVE",
   "KB_SET_CHANNEL_RULE",
   "KB_UPDATE_SETTINGS",
@@ -135,7 +131,8 @@ function isPopupToContentMessage(value: unknown): value is PopupToContentMessage
 
 /**
  * Send a typed message from the popup to the active tab's content script.
- * Returns null cleanly when the active tab has no KibitzBlock content script.
+ * Targets top frame (`frameId: 0`) first and falls back to subframe messaging only
+ * when Frame 0 has no active KibitzBlock listener (e.g. third-party page with embeds).
  */
 export async function sendMessageToActiveTab<T extends ContentResponse>(
   message: PopupToContentMessage,
@@ -143,14 +140,30 @@ export async function sendMessageToActiveTab<T extends ContentResponse>(
   const ext = getExtApi();
   if (!ext.tabs) return null;
 
+  let activeTabId: number | undefined;
   try {
     const tabs = await ext.tabs.query({ active: true, currentWindow: true });
-    const activeTab = tabs[0];
-    if (typeof activeTab?.id !== "number") {
-      return null;
+    activeTabId = tabs[0]?.id;
+  } catch {
+    return null;
+  }
+
+  if (typeof activeTabId !== "number") {
+    return null;
+  }
+
+  try {
+    const topResponse = await ext.tabs.sendMessage(activeTabId, message, { frameId: 0 });
+    if (topResponse !== undefined && topResponse !== null) {
+      return topResponse as T;
     }
-    const response = await ext.tabs.sendMessage(activeTab.id, message);
-    return (response as T) ?? null;
+  } catch {
+    // Frame 0 has no active KibitzBlock listener; fall back to embed subframes below.
+  }
+
+  try {
+    const subResponse = await ext.tabs.sendMessage(activeTabId, message);
+    return (subResponse as T) ?? null;
   } catch {
     // Active tab is not an eligible YouTube/Twitch/embed page or content script has not loaded yet.
     return null;
@@ -160,9 +173,12 @@ export async function sendMessageToActiveTab<T extends ContentResponse>(
 /**
  * Register a content-script message handler for popup requests.
  * Uses sendResponse + return true for uniform Chrome/Firefox compatibility.
+ * When `shouldHandle` returns false, returns undefined synchronously so another
+ * active visible frame (e.g. visible embed) can claim the response cleanly.
  */
 export function registerContentMessageHandler(
   handler: (message: PopupToContentMessage) => Promise<ContentResponse>,
+  shouldHandle?: (message: PopupToContentMessage) => boolean,
 ): () => void {
   const ext = getExtApi();
 
@@ -172,6 +188,10 @@ export function registerContentMessageHandler(
     sendResponse: (response?: unknown) => void,
   ): boolean | void => {
     if (!isPopupToContentMessage(message)) {
+      return undefined;
+    }
+
+    if (shouldHandle && !shouldHandle(message)) {
       return undefined;
     }
 

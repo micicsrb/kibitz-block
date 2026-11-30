@@ -18,7 +18,24 @@ if (!win.__KIBITZ_BLOCK_EMBED_INIT__) {
   const adapter = new EmbedAdapter(url);
   if (!adapter.isExcludedUrl(url)) {
     win.__KIBITZ_BLOCK_EMBED_INIT__ = true;
-    const controller = new PlayerController(adapter);
+    const controller = new PlayerController(adapter, {
+      shouldHandlePopupMessage: (message, status) => {
+        if (
+          (message.type === "KB_GET_STATUS" || message.type === "KB_START_SELECTION") &&
+          status.state === "no_video"
+        ) {
+          return false;
+        }
+        if (
+          document.visibilityState === "hidden" ||
+          window.innerWidth < 40 ||
+          window.innerHeight < 40
+        ) {
+          return false;
+        }
+        return true;
+      },
+    });
     void controller.init();
   }
 }

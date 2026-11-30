@@ -162,15 +162,49 @@ describe("matcher — Smart Auto chess-only dormancy classifier", () => {
     expect(paused.active).toBe(false);
     expect(paused.reason).toBe("tab_override_paused");
 
-    // Manual Only stays available for manual/saved masks without non-chess dormancy
-    const manualOnly = evaluateActivation({
+    // Manual Only stays dormant on pages without masks (preventing YouTube progress bar hiding on non-chess videos)
+    const manualOnlyDormant = evaluateActivation({
       settings: { enabled: true, activationMode: "manual_only" },
       context: nonChessCtx,
       hasActiveMasks: false,
     });
-    expect(manualOnly.active).toBe(true);
-    expect(manualOnly.dormant).toBe(false);
-    expect(manualOnly.reason).toBe("manual_only");
+    expect(manualOnlyDormant.active).toBe(false);
+    expect(manualOnlyDormant.dormant).toBe(true);
+    expect(manualOnlyDormant.reason).toBe("manual_only_dormant");
+
+    // Manual Only stays dormant even on a chess video if no masks exist yet (until user wakes or adds a mask)
+    const manualOnlyChessNoMasks = evaluateActivation({
+      settings: { enabled: true, activationMode: "manual_only" },
+      context: {
+        platform: "twitch",
+        twitchCategory: "Chess",
+        title: "Titled Tuesday",
+      },
+      hasActiveMasks: false,
+    });
+    expect(manualOnlyChessNoMasks.active).toBe(false);
+    expect(manualOnlyChessNoMasks.dormant).toBe(true);
+    expect(manualOnlyChessNoMasks.reason).toBe("manual_only_dormant");
+
+    // Manual Only activates when masks exist, or when user wakes via tabOverride="active"
+    const manualOnlyWithMasks = evaluateActivation({
+      settings: { enabled: true, activationMode: "manual_only" },
+      context: nonChessCtx,
+      hasActiveMasks: true,
+    });
+    expect(manualOnlyWithMasks.active).toBe(true);
+    expect(manualOnlyWithMasks.dormant).toBe(false);
+    expect(manualOnlyWithMasks.reason).toBe("manual_only");
+
+    const manualOnlyWoken = evaluateActivation({
+      settings: { enabled: true, activationMode: "manual_only" },
+      context: nonChessCtx,
+      hasActiveMasks: false,
+      tabOverride: "active",
+    });
+    expect(manualOnlyWoken.active).toBe(true);
+    expect(manualOnlyWoken.dormant).toBe(false);
+    expect(manualOnlyWoken.reason).toBe("tab_override_active");
   });
 
   it("enforces channelRules allow/block precedence over ActivationMode while per-tab Wake/Pause still overrides", () => {

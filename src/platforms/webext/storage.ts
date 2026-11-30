@@ -32,22 +32,64 @@ const ROI_CACHE_TOUCH_INTERVAL_MS = 60 * 60 * 1000;
 const FIRST_RUN_TOAST_KEY = "firstRunToastShown";
 const LAST_CANVAS_PROBE_KEY = "lastCanvasProbe";
 
+let settingsWriteQueue: Promise<unknown> = Promise.resolve();
+
 export async function loadSettings(): Promise<UserSettings> {
   try {
     const ext = getExtApi();
     const record = await ext.storage.sync.get(SETTINGS_STORAGE_KEY);
     return normalizeUserSettings(record[SETTINGS_STORAGE_KEY]);
   } catch {
-    return { ...DEFAULT_USER_SETTINGS };
+    return { ...DEFAULT_USER_SETTINGS, channelRules: {} };
   }
 }
 
+/**
+ * Persist a partial UserSettings patch via a serialized async queue so rapid checkbox
+ * toggles never clobber each other through stale read-modify-write races.
+ * Quota or transient storage.sync failures are caught cleanly without unhandled rejections.
+ */
 export async function saveSettings(patch: Partial<UserSettings>): Promise<UserSettings> {
-  const current = await loadSettings();
-  const next = normalizeUserSettings({ ...current, ...patch });
-  const ext = getExtApi();
-  await ext.storage.sync.set({ [SETTINGS_STORAGE_KEY]: next });
-  return next;
+  const run = async (): Promise<UserSettings> => {
+    const current = await loadSettings();
+    const next = normalizeUserSettings({ ...current, ...patch });
+    try {
+      const ext = getExtApi();
+      await ext.storage.sync.set({ [SETTINGS_STORAGE_KEY]: next });
+      return next;
+    } catch {
+      return next;
+    }
+  };
+
+  const task = settingsWriteQueue.then(run, run);
+  settingsWriteQueue = task.catch(() => {
+    // Keep queue healthy if an unexpected error occurs.
+  });
+  return task;
+}
+
+/**
+ * Reset UserSettings (preferences and channel rules) back to Schema v1 defaults.
+ * Preserves saved per-channel presets.
+ */
+export async function resetSettingsToDefaults(): Promise<UserSettings> {
+  const run = async (): Promise<UserSettings> => {
+    const defaults: UserSettings = { ...DEFAULT_USER_SETTINGS, channelRules: {} };
+    try {
+      const ext = getExtApi();
+      await ext.storage.sync.set({ [SETTINGS_STORAGE_KEY]: defaults });
+    } catch {
+      // Non-fatal fallback; caller still receives defaults.
+    }
+    return defaults;
+  };
+
+  const task = settingsWriteQueue.then(run, run);
+  settingsWriteQueue = task.catch(() => {
+    // Keep queue healthy.
+  });
+  return task;
 }
 
 export async function loadChannelPreset(
@@ -64,24 +106,41 @@ export async function loadChannelPreset(
   }
 }
 
-export async function saveChannelPreset(preset: ChannelPreset): Promise<ChannelPreset> {
+/**
+ * Save a validated ChannelPreset to storage.sync.
+ * Returns the normalized preset on success, or null if invalid or rejected by quota/rate limits.
+ */
+export async function saveChannelPreset(preset: ChannelPreset): Promise<ChannelPreset | null> {
   const normalized = normalizeChannelPreset(preset);
   if (!normalized) {
-    throw new Error("KibitzBlock: Refused to store invalid ChannelPreset.");
+    return null;
   }
-  const ext = getExtApi();
-  const key = createChannelPresetKey(normalized.platform, normalized.channelId);
-  await ext.storage.sync.set({ [key]: normalized });
-  return normalized;
+  try {
+    const ext = getExtApi();
+    const key = createChannelPresetKey(normalized.platform, normalized.channelId);
+    await ext.storage.sync.set({ [key]: normalized });
+    return normalized;
+  } catch {
+    return null;
+  }
 }
 
+/**
+ * Delete a per-channel preset from storage.sync.
+ * Returns true on success and false if storage.sync rejects.
+ */
 export async function deleteChannelPreset(
   platform: PlatformId,
   channelId: string,
-): Promise<void> {
-  const ext = getExtApi();
-  const key = createChannelPresetKey(platform, channelId);
-  await ext.storage.sync.remove(key);
+): Promise<boolean> {
+  try {
+    const ext = getExtApi();
+    const key = createChannelPresetKey(platform, channelId);
+    await ext.storage.sync.remove(key);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -228,6 +287,23 @@ export async function deleteCachedChannelRois(
     await ext.storage.local.remove(key);
   } catch {
     // Non-fatal cache cleanup.
+  }
+}
+
+/**
+ * Remove all locally cached auto-detected channel ROIs (`cache:v1:*`) from storage.local.
+ * Returns the number of cached channel entries cleared.
+ */
+export async function clearAllCachedChannelRois(): Promise<number> {
+  try {
+    const ext = getExtApi();
+    const all = await ext.storage.local.get(null);
+    const keys = Object.keys(all).filter((key) => key.startsWith(ROI_CACHE_KEY_PREFIX));
+    if (keys.length === 0) return 0;
+    await ext.storage.local.remove(keys);
+    return keys.length;
+  } catch {
+    return 0;
   }
 }
 

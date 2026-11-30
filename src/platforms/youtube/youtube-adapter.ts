@@ -11,7 +11,8 @@ function isVisibleElement(el: Element | null): el is HTMLElement {
   if (!(el instanceof HTMLElement)) return false;
   if (el.hidden) return false;
   if (el.closest("[hidden]")) return false;
-  return true;
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 || rect.height > 0;
 }
 
 /**
@@ -168,7 +169,7 @@ export class YouTubeAdapter implements PlatformAdapter {
       if (el && isVisibleElement(el)) {
         const text = el.textContent?.trim();
         if (text && text.length > 0) {
-          return { title: text, twitchCategory: null };
+          return { title: text, titleFromDom: true, twitchCategory: null };
         }
       }
     }
@@ -176,6 +177,7 @@ export class YouTubeAdapter implements PlatformAdapter {
     const docTitle = document.title.replace(/\s*-\s*YouTube\s*$/i, "").trim();
     return {
       title: docTitle.length > 0 && docTitle.toLowerCase() !== "youtube" ? docTitle : null,
+      titleFromDom: false,
       twitchCategory: null,
     };
   }

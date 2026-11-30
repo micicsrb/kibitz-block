@@ -6,7 +6,7 @@
 
 import { EVAL_SYMBOLS, type EvalOutlineTone } from "../../core/sampling/eval-grader.js";
 import type { EvalSymbol, PixelRect } from "../../core/types.js";
-import { shouldIgnoreKeyboardEvent } from "../../platforms/dom/input-guard.js";
+import { getDeepActiveElement, shouldIgnoreKeyboardEvent } from "../../platforms/dom/input-guard.js";
 
 const SYMBOL_ACCESSIBLE_LABELS: Readonly<Record<EvalSymbol, string>> = {
   "+-": "1: White winning (+-)",
@@ -14,6 +14,18 @@ const SYMBOL_ACCESSIBLE_LABELS: Readonly<Record<EvalSymbol, string>> = {
   "=": "3: Equal (=)",
   "∓": "4: Black better (∓)",
   "-+": "5: Black winning (-+)",
+};
+
+const TONE_GLYPHS: Readonly<Record<Exclude<EvalOutlineTone, "neutral">, string>> = {
+  green: "✓",
+  amber: "~",
+  red: "×",
+};
+
+const TONE_ARIA_LABELS: Readonly<Record<Exclude<EvalOutlineTone, "neutral">, string>> = {
+  green: "Exact match",
+  amber: "Close guess",
+  red: "Off target",
 };
 
 export interface GuessPickerCallbacks {
@@ -25,9 +37,12 @@ export class GuessEvalPicker {
   private container: HTMLDivElement;
   private callbacks: GuessPickerCallbacks;
   private pickerEl: HTMLDivElement;
+  private closeBtn: HTMLButtonElement;
   private gradeRingEl: HTMLDivElement;
+  private gradeBadgeEl: HTMLDivElement;
   private ratingButtons: HTMLButtonElement[] = [];
   private activeMaskId: string | null = null;
+  private previouslyFocused: HTMLElement | null = null;
   private ringTimer: number | null = null;
 
   constructor(container: HTMLDivElement, callbacks: GuessPickerCallbacks) {
@@ -37,6 +52,12 @@ export class GuessEvalPicker {
     this.gradeRingEl = document.createElement("div");
     this.gradeRingEl.className = "kb-grade-ring";
     this.container.appendChild(this.gradeRingEl);
+
+    this.gradeBadgeEl = document.createElement("div");
+    this.gradeBadgeEl.className = "kb-grade-badge";
+    this.gradeBadgeEl.setAttribute("role", "status");
+    this.gradeBadgeEl.setAttribute("aria-live", "polite");
+    this.container.appendChild(this.gradeBadgeEl);
 
     this.pickerEl = document.createElement("div");
     this.pickerEl.className = "kb-guess-picker";
@@ -49,20 +70,20 @@ export class GuessEvalPicker {
     header.className = "kb-guess-header";
 
     const title = document.createElement("span");
-    title.textContent = "Guess eval (1–5)";
+    title.textContent = "Guess eval (1-5)";
 
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "kb-guess-close";
-    closeBtn.setAttribute("aria-label", "Cancel Guess the Eval");
-    closeBtn.textContent = "×";
-    closeBtn.addEventListener("click", (event) => {
+    this.closeBtn = document.createElement("button");
+    this.closeBtn.type = "button";
+    this.closeBtn.className = "kb-guess-close";
+    this.closeBtn.setAttribute("aria-label", "Cancel Guess the Eval");
+    this.closeBtn.textContent = "×";
+    this.closeBtn.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
       this.close();
     });
 
-    header.append(title, closeBtn);
+    header.append(title, this.closeBtn);
 
     const buttonsRow = document.createElement("div");
     buttonsRow.className = "kb-guess-buttons";
@@ -113,6 +134,15 @@ export class GuessEvalPicker {
     anchorRect: PixelRect | null,
     options?: { anchorPoint?: { x: number; y: number } | null },
   ): void {
+    const activeBefore = getDeepActiveElement(document);
+    if (
+      activeBefore instanceof HTMLElement &&
+      !this.pickerEl.contains(activeBefore) &&
+      activeBefore !== this.pickerEl
+    ) {
+      this.previouslyFocused = activeBefore;
+    }
+
     this.activeMaskId = maskId;
     this.pickerEl.hidden = false;
     const pt = options?.anchorPoint ?? null;
@@ -136,13 +166,21 @@ export class GuessEvalPicker {
     this.pickerEl.hidden = true;
     window.removeEventListener("keydown", this.handleKeyDown, { capture: true });
     window.removeEventListener("pointerdown", this.handleOutsidePointerDown, { capture: true });
+    this.restorePriorFocus();
     this.callbacks.onClose();
   }
 
   /**
-   * Flash a green/amber/red outline around the revealed eval bar (skipped for "neutral").
+   * Flash a tucked inset grade ring (1 px inset on ultra-thin < 10 px bars so it never spills
+   * over rank digits) and a tiny non-color grade pill badge (`✓` / `~` / `×` + actual symbol)
+   * positioned cleanly beside the bar. Skipped for "neutral".
    */
-  flashGradeOutline(rect: PixelRect | null, tone: EvalOutlineTone, durationMs = 1200): void {
+  flashGradeOutline(
+    rect: PixelRect | null,
+    tone: EvalOutlineTone,
+    durationMs = 1200,
+    actualBucket?: EvalSymbol,
+  ): void {
     this.clearGradeOutline();
     if (!rect || tone === "neutral") return;
 
@@ -152,10 +190,24 @@ export class GuessEvalPicker {
     s.width = `${rect.width}px`;
     s.height = `${rect.height}px`;
 
-    this.gradeRingEl.className = `kb-grade-ring kb-grade-ring--${tone} kb-grade-ring--visible`;
+    const isThin = Math.min(rect.width, rect.height) < 10;
+    this.gradeRingEl.className = isThin
+      ? `kb-grade-ring kb-grade-ring--thin kb-grade-ring--${tone} kb-grade-ring--visible`
+      : `kb-grade-ring kb-grade-ring--${tone} kb-grade-ring--visible`;
+
+    const glyph = TONE_GLYPHS[tone];
+    this.gradeBadgeEl.textContent = actualBucket ? `${glyph} ${actualBucket}` : glyph;
+    this.gradeBadgeEl.setAttribute(
+      "aria-label",
+      actualBucket ? `${TONE_ARIA_LABELS[tone]}: ${actualBucket}` : TONE_ARIA_LABELS[tone],
+    );
+    this.positionGradeBadgeBeside(rect);
+    this.gradeBadgeEl.className = `kb-grade-badge kb-grade-badge--${tone} kb-grade-badge--visible`;
+
     this.ringTimer = window.setTimeout(() => {
       this.ringTimer = null;
       this.gradeRingEl.classList.remove("kb-grade-ring--visible");
+      this.gradeBadgeEl.classList.remove("kb-grade-badge--visible");
     }, Math.min(durationMs, 1500));
   }
 
@@ -165,6 +217,8 @@ export class GuessEvalPicker {
       this.ringTimer = null;
     }
     this.gradeRingEl.className = "kb-grade-ring";
+    this.gradeBadgeEl.className = "kb-grade-badge";
+    this.gradeBadgeEl.textContent = "";
   }
 
   dispose(): void {
@@ -172,6 +226,19 @@ export class GuessEvalPicker {
     this.clearGradeOutline();
     this.pickerEl.remove();
     this.gradeRingEl.remove();
+    this.gradeBadgeEl.remove();
+  }
+
+  private restorePriorFocus(): void {
+    const target = this.previouslyFocused;
+    this.previouslyFocused = null;
+    if (target && target.isConnected && typeof target.focus === "function") {
+      try {
+        target.focus({ preventScroll: true });
+      } catch {
+        // Ignore if host element is no longer focusable.
+      }
+    }
   }
 
   private submitGuess(symbol: EvalSymbol): void {
@@ -181,7 +248,33 @@ export class GuessEvalPicker {
     this.pickerEl.hidden = true;
     window.removeEventListener("keydown", this.handleKeyDown, { capture: true });
     window.removeEventListener("pointerdown", this.handleOutsidePointerDown, { capture: true });
+    this.restorePriorFocus();
     this.callbacks.onPick(maskId, symbol);
+  }
+
+  private positionGradeBadgeBeside(anchor: PixelRect): void {
+    const hostRect = this.container.getBoundingClientRect();
+    const hostW = hostRect.width || 640;
+    const hostH = hostRect.height || 360;
+    const badgeW = this.gradeBadgeEl.offsetWidth || 44;
+    const badgeH = this.gradeBadgeEl.offsetHeight || 20;
+    const gap = 6;
+    const margin = 8;
+    const bottomClearance = Math.min(68, Math.max(margin, hostH - badgeH - margin));
+
+    const rightSpace = hostW - (anchor.x + anchor.width + gap);
+    let left =
+      rightSpace >= badgeW + margin
+        ? anchor.x + anchor.width + gap
+        : anchor.x - badgeW - gap;
+    left = Math.max(margin, Math.min(hostW - badgeW - margin, left));
+
+    const maxTop = Math.max(margin, hostH - badgeH - bottomClearance);
+    let top = anchor.y + Math.min(12, Math.max(0, (anchor.height - badgeH) / 2));
+    top = Math.max(margin, Math.min(maxTop, top));
+
+    this.gradeBadgeEl.style.left = `${Math.round(left)}px`;
+    this.gradeBadgeEl.style.top = `${Math.round(top)}px`;
   }
 
   private positionNearCursor(point: { x: number; y: number }): boolean {
@@ -234,10 +327,12 @@ export class GuessEvalPicker {
     const pickerW = this.pickerEl.offsetWidth || 212;
     const pickerH = this.pickerEl.offsetHeight || 74;
     const margin = 10;
+    const bottomClearance = Math.min(68, Math.max(margin, hostH - pickerH - margin));
+    const maxTop = Math.max(margin, hostH - pickerH - bottomClearance);
 
     if (!anchor) {
-      this.pickerEl.style.left = `${Math.max(margin, (hostW - pickerW) / 2)}px`;
-      this.pickerEl.style.top = `${Math.max(margin, (hostH - pickerH) / 2)}px`;
+      this.pickerEl.style.left = `${Math.round(Math.max(margin, (hostW - pickerW) / 2))}px`;
+      this.pickerEl.style.top = `${Math.round(Math.max(margin, Math.min(maxTop, (hostH - pickerH) / 2)))}px`;
       return;
     }
 
@@ -250,7 +345,7 @@ export class GuessEvalPicker {
     left = Math.max(margin, Math.min(hostW - pickerW - margin, left));
 
     let top = anchor.y + (anchor.height - pickerH) / 2;
-    top = Math.max(margin, Math.min(hostH - pickerH - margin, top));
+    top = Math.max(margin, Math.min(maxTop, top));
 
     this.pickerEl.style.left = `${Math.round(left)}px`;
     this.pickerEl.style.top = `${Math.round(top)}px`;
@@ -262,6 +357,28 @@ export class GuessEvalPicker {
       event.preventDefault();
       event.stopPropagation();
       this.close();
+      return;
+    }
+
+    if (event.key === "Tab") {
+      const focusables: HTMLElement[] = [this.closeBtn, ...this.ratingButtons];
+      if (focusables.length > 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        const root = this.pickerEl.getRootNode();
+        const activeEl =
+          root instanceof ShadowRoot ? root.activeElement : document.activeElement;
+        const currentIdx = focusables.indexOf(activeEl as HTMLElement);
+        const len = focusables.length;
+        const nextIdx = event.shiftKey
+          ? currentIdx <= 0
+            ? len - 1
+            : currentIdx - 1
+          : currentIdx === -1 || currentIdx >= len - 1
+            ? 0
+            : currentIdx + 1;
+        focusables[nextIdx]?.focus({ preventScroll: true });
+      }
       return;
     }
 

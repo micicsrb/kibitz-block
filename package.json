@@ -3,14 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Hide baked-in chess evaluation bars and engine spoilers on YouTube and Twitch — locally, with zero telemetry.",
+  "description": "Hide baked-in chess evaluation bars and engine spoilers on YouTube and Twitch locally, with zero telemetry.",
   "license": "GPL-3.0-or-later",
   "author": "micicsrb and KibitzBlock contributors",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "node scripts/build.mjs",
-    "icons": "node scripts/generate-icons.mjs",
     "label-fixtures": "node scripts/label-fixtures.mjs",
     "cv:bench": "node scripts/cv-bench.mjs"
   },

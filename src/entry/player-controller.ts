@@ -109,21 +109,39 @@ import { type SelectionCommit, SelectionTool } from "../ui/overlay/selection-too
 import { ShadowOverlayHost } from "../ui/overlay/shadow-host.js";
 import { FirstRunToast } from "../ui/overlay/toast.js";
 
-const CV_FRAME_MAX_WIDTH = 480;
-const CV_FRAME_MAX_HEIGHT = 270;
+const CV_FRAME_MAX_LONG = 480;
+const CV_FRAME_MAX_SHORT = 270;
+const SNAP_FRAME_MAX_WIDTH = 640;
+const SNAP_FRAME_MAX_HEIGHT = 360;
 const CV_TICK_INTERVAL_MS = 600; // ~1.67 fps (within 1.5-2 fps / 550-700 ms power budget)
 const PAUSED_CONFIRM_DELAY_MS = 260;
 const SCENE_CHANGE_WAKE_DELTA = 18;
 const OUTSIDE_SCENE_MEAN_DELTA = 14;
 const OUTSIDE_SCENE_CHANGED_CELLS = 4;
 const MULTI_BOARD_DISCOVERY_INTERVAL = 7; // ~4.2 s periodic check for newly appearing 2nd/3rd boards
+const REBIND_RETRY_DELAY_MS = 250;
+const MAX_REBIND_ATTEMPTS = 16;
 
 type CvTickReason = "timer" | "load" | "seek" | "play" | "wake";
 
 interface TaggedManualMask {
   mask: MaskDefinition;
+  rawMaskId: string;
+  variantIndex?: number;
   scope: "channel" | "session";
   verificationMode: "verified" | "static";
+}
+
+interface AutoMaskStyleOverride {
+  id: string;
+  rect: NormalizedRect;
+  style: MaskFillStyle;
+  solidVariant?: SolidColorVariant;
+}
+
+export interface PlayerControllerOptions {
+  /** Optional synchronous predicate to suppress responses from idle/non-visible embed frames. */
+  shouldHandlePopupMessage?: (message: PopupToContentMessage, status: PageStatus) => boolean;
 }
 
 interface FastRoiBatchItem {
@@ -134,6 +152,7 @@ interface FastRoiBatchItem {
 
 export class PlayerController {
   private adapter: PlatformAdapter;
+  private options: PlayerControllerOptions;
   private host = new ShadowOverlayHost();
   private frameSampler: FrameSampler;
   private videoObserver: VideoObserver;
@@ -150,6 +169,7 @@ export class PlayerController {
   private currentChannel: ChannelInfo | null = null;
   private currentMetadata: PageMetadata = {
     title: null,
+    titleFromDom: false,
     twitchCategory: null,
     embedChannelHint: null,
   };
@@ -158,14 +178,12 @@ export class PlayerController {
   private bundledPreset: ChannelPreset | null = null;
   private sessionMasks: MaskDefinition[] = [];
   private autoMasks: MaskDefinition[] = [];
-  private autoMaskStyleOverrides = new Map<
-    string,
-    { style: MaskFillStyle; solidVariant?: SolidColorVariant }
-  >();
+  private autoMaskStyleOverrides: AutoMaskStyleOverride[] = [];
   private suppressedAutoRects: NormalizedRect[] = [];
   private mutedAutoSlots: Array<{ id: string; rect: NormalizedRect }> = [];
   private tabOverrides = new Map<string, "active" | "paused">();
   private activation: ActivationDecision;
+  private storageNotice: string | null = null;
 
   private autoTracker = new TemporalEvalTracker({
     lockTicks: 2,
@@ -186,6 +204,7 @@ export class PlayerController {
   private exclusionReason: "shorts" | "embed" | "unsupported" | null = null;
   private inPip = false;
   private domWaitTimer: number | null = null;
+  private rebindTimer: number | null = null;
   private settleResampleTimer: number | null = null;
   private resizeResampleTimer: number | null = null;
   private cvTimer: number | null = null;
@@ -194,8 +213,9 @@ export class PlayerController {
   private toastAttemptedForVideo = false;
   private clearPopupHighlightCleanup: (() => void) | null = null;
 
-  constructor(adapter: PlatformAdapter) {
+  constructor(adapter: PlatformAdapter, options: PlayerControllerOptions = {}) {
     this.adapter = adapter;
+    this.options = options;
 
     if (adapter.platform === "youtube" && !adapter.isEmbed) {
       this.ytProgressShield = new YouTubeProgressBarShield();
@@ -235,7 +255,8 @@ export class PlayerController {
 
     this.selectionTool = new SelectionTool(this.host.selectionContainer, {
       getContentRect: () => this.videoObserver.getContentRect(),
-      captureFrame: () => this.captureCurrentVideoFrame(),
+      captureFrame: () =>
+        this.captureCurrentVideoFrame(SNAP_FRAME_MAX_WIDTH, SNAP_FRAME_MAX_HEIGHT),
       onCommit: (commit) => {
         void this.handleSelectionCommit(commit);
       },
@@ -288,6 +309,12 @@ export class PlayerController {
       onContainerReparentNeeded: (video) => {
         this.ensureMountedForVideo(video);
       },
+      onDetached: () => {
+        this.handleVideoDetached();
+      },
+      onVideoSwapCandidate: () => {
+        this.checkForVideoSwap();
+      },
     });
   }
 
@@ -295,17 +322,26 @@ export class PlayerController {
     this.settings = await loadSettings();
     this.maskLayer.setSettings(this.settings);
 
-    registerContentMessageHandler((msg) => this.handlePopupMessage(msg));
+    registerContentMessageHandler(
+      (msg) => this.handlePopupMessage(msg),
+      this.options.shouldHandlePopupMessage
+        ? (msg) => this.options.shouldHandlePopupMessage!(msg, this.buildStatus())
+        : undefined,
+    );
 
     onSyncStorageChanged((changes) => {
       if (changes[SETTINGS_STORAGE_KEY]) {
-        const prevAuto = this.isAutoDetectEffective();
-        this.settings = normalizeUserSettings(changes[SETTINGS_STORAGE_KEY].newValue);
-        if (!prevAuto && this.settings.autoDetectEnabled) {
-          this.suppressedAutoRects = [];
-          this.mutedAutoSlots = [];
+        const nextSettings = normalizeUserSettings(changes[SETTINGS_STORAGE_KEY].newValue);
+        if (JSON.stringify(nextSettings) !== JSON.stringify(this.settings)) {
+          const prevAuto = this.isAutoDetectEffective();
+          const prevAutoSetting = this.settings.autoDetectEnabled;
+          this.settings = nextSettings;
+          if (!prevAutoSetting && this.settings.autoDetectEnabled) {
+            this.suppressedAutoRects = [];
+            this.mutedAutoSlots = [];
+          }
+          this.applySettingsChange(prevAuto);
         }
-        this.applySettingsChange(prevAuto);
       }
 
       if (!this.adapter.isEmbed && this.currentChannel) {
@@ -418,24 +454,68 @@ export class PlayerController {
 
   private getAllManualMasks(): TaggedManualMask[] {
     const out: TaggedManualMask[] = [];
-    const variant = this.channelPreset?.variants[0] ?? null;
-    if (variant) {
+    const usedIds = new Set<string>();
+    const variants = this.channelPreset?.variants ?? [];
+
+    for (let vIdx = 0; vIdx < variants.length; vIdx++) {
+      const variant = variants[vIdx]!;
       for (const mask of variant.masks) {
+        let runtimeId = mask.id;
+        if (vIdx > 0 && usedIds.has(runtimeId)) {
+          runtimeId = `${variant.id}::${mask.id}`;
+        }
+        let suffix = 2;
+        while (usedIds.has(runtimeId)) {
+          runtimeId = `${variant.id}::${mask.id}_${suffix++}`;
+        }
+        usedIds.add(runtimeId);
+        const runtimeMask = runtimeId === mask.id ? mask : { ...mask, id: runtimeId };
         out.push({
-          mask,
+          mask: runtimeMask,
+          rawMaskId: mask.id,
+          variantIndex: vIdx,
           scope: "channel",
           verificationMode: resolveMaskVerificationMode(mask, variant),
         });
       }
     }
+
     for (const mask of this.sessionMasks) {
       out.push({
         mask,
+        rawMaskId: mask.id,
         scope: "session",
         verificationMode: resolveMaskVerificationMode(mask, null),
       });
     }
     return out;
+  }
+
+  private findAutoMaskStyleOverride(
+    mask: Pick<MaskDefinition, "id" | "rect">,
+  ): AutoMaskStyleOverride | undefined {
+    return this.autoMaskStyleOverrides.find(
+      (slot) => slot.id === mask.id || rectsOverlapForMaskDedupe(mask.rect, slot.rect),
+    );
+  }
+
+  private upsertAutoMaskStyleOverride(
+    mask: Pick<MaskDefinition, "id" | "rect">,
+    style: MaskFillStyle,
+    solidVariant?: SolidColorVariant,
+  ): void {
+    const nextSlot: AutoMaskStyleOverride = {
+      id: mask.id,
+      rect: mask.rect,
+      style,
+      ...(style === "solid" && solidVariant ? { solidVariant } : {}),
+    };
+    this.autoMaskStyleOverrides = [
+      ...this.autoMaskStyleOverrides.filter(
+        (slot) => slot.id !== mask.id && !rectsOverlapForMaskDedupe(mask.rect, slot.rect),
+      ),
+      nextSlot,
+    ];
   }
 
   private isAutoMaskMuted(mask: Pick<MaskDefinition, "id" | "rect">): boolean {
@@ -444,23 +524,60 @@ export class PlayerController {
     );
   }
 
-  private getVisibleManualMasks(): MaskDefinition[] {
-    const manual = this.getAllManualMasks();
+  private selectVisibleManualMasks(
+    manual: readonly TaggedManualMask[],
+    verifiedVisibleIds?: ReadonlySet<string>,
+  ): MaskDefinition[] {
     if (!this.isAutoDetectEffective()) {
-      // Degraded canvas, Auto-Detect off, or Manual Only: render all non-hidden manual masks statically.
-      return manual.filter((entry) => !entry.mask.hidden).map((entry) => entry.mask);
+      // Degraded canvas, Auto-Detect off, or Manual Only: render non-hidden session & primary-variant masks.
+      const hasPrimaryChannelMasks = manual.some(
+        (entry) => entry.scope === "channel" && entry.variantIndex === 0,
+      );
+      return manual
+        .filter((entry) => {
+          if (entry.mask.hidden) return false;
+          if (entry.scope === "session") return true;
+          if (entry.variantIndex === 0) return true;
+          return !hasPrimaryChannelMasks;
+        })
+        .map((entry) => entry.mask);
+    }
+
+    const isVerifiedVisible = (id: string): boolean =>
+      verifiedVisibleIds ? verifiedVisibleIds.has(id) : this.verifiedManualTracker.isVisible(id);
+
+    const activeVariantIndices = new Set<number>();
+    for (const entry of manual) {
+      if (
+        entry.verificationMode === "verified" &&
+        !entry.mask.hidden &&
+        entry.variantIndex !== undefined &&
+        isVerifiedVisible(entry.mask.id)
+      ) {
+        activeVariantIndices.add(entry.variantIndex);
+      }
     }
 
     const visible: MaskDefinition[] = [];
     for (const entry of manual) {
       if (entry.mask.hidden) continue;
-      if (entry.verificationMode === "static") {
-        visible.push(entry.mask);
-      } else if (this.verifiedManualTracker.isVisible(entry.mask.id)) {
+      if (entry.verificationMode === "verified") {
+        if (isVerifiedVisible(entry.mask.id)) {
+          visible.push(entry.mask);
+        }
+      } else if (
+        entry.scope === "session" ||
+        entry.variantIndex === 0 ||
+        (entry.variantIndex !== undefined && activeVariantIndices.has(entry.variantIndex))
+      ) {
         visible.push(entry.mask);
       }
     }
     return visible;
+  }
+
+  private getVisibleManualMasks(): MaskDefinition[] {
+    return this.selectVisibleManualMasks(this.getAllManualMasks());
   }
 
   private getTrackedAutoMasks(allManualMasks: readonly MaskDefinition[]): MaskDefinition[] {
@@ -479,15 +596,16 @@ export class PlayerController {
   }
 
   private getRenderedMasks(): MaskDefinition[] {
-    const allManual = this.getAllManualMasks().map((entry) => entry.mask);
-    const visibleManual = this.getVisibleManualMasks();
+    const manualEntries = this.getAllManualMasks();
+    const allManual = manualEntries.map((entry) => entry.mask);
+    const visibleManual = this.selectVisibleManualMasks(manualEntries);
     const visibleAuto = this.getVisibleAutoMasks(allManual);
     if (visibleAuto.length === 0) return visibleManual;
     return [...visibleManual, ...visibleAuto];
   }
 
   private hasAnyStoredOrActiveMasks(): boolean {
-    if ((this.channelPreset?.variants[0]?.masks.length ?? 0) > 0) return true;
+    if (this.channelPreset?.variants.some((variant) => variant.masks.length > 0)) return true;
     if (this.sessionMasks.length > 0) return true;
     return this.autoMasks.length > 0;
   }
@@ -526,11 +644,23 @@ export class PlayerController {
     return summaries;
   }
 
-  private captureCurrentVideoFrame(maxWidth = 640, maxHeight?: number): FrameBuffer | null {
+  private captureCurrentVideoFrame(
+    maxWidth = SNAP_FRAME_MAX_WIDTH,
+    maxHeight = SNAP_FRAME_MAX_HEIGHT,
+  ): FrameBuffer | null {
     this.ensureCanvasProbeRun();
     const video = this.videoObserver.getVideo();
     if (!video) return null;
     return this.frameSampler.captureVideoFrame(video, maxWidth, maxHeight);
+  }
+
+  private captureCvVideoFrame(video: HTMLVideoElement): FrameBuffer | null {
+    this.ensureCanvasProbeRun();
+    return this.frameSampler.captureVideoFrameBounded(
+      video,
+      CV_FRAME_MAX_LONG,
+      CV_FRAME_MAX_SHORT,
+    );
   }
 
   private applySettingsChange(wasAutoDetectEffective = false): void {
@@ -574,7 +704,7 @@ export class PlayerController {
   private refreshAutoMaskStylesFromSettings(): void {
     const defaultStyle = sanitizeMaskStyle("eval", this.settings.defaultMaskStyle);
     this.autoMasks = this.autoMasks.map((mask) => {
-      const override = this.autoMaskStyleOverrides.get(mask.id);
+      const override = this.findAutoMaskStyleOverride(mask);
       const style = sanitizeMaskStyle("eval", override?.style ?? defaultStyle);
       const next: MaskDefinition = {
         ...mask,
@@ -597,7 +727,9 @@ export class PlayerController {
       title: this.currentMetadata.title,
       channelDisplayName: this.currentChannel?.displayName ?? null,
       channelId,
-      hasSavedPreset: !this.adapter.isEmbed && (this.channelPreset?.variants[0]?.masks.length ?? 0) > 0,
+      hasSavedPreset:
+        !this.adapter.isEmbed &&
+        Boolean(this.channelPreset?.variants.some((variant) => variant.masks.length > 0)),
       hasBundledPreset:
         this.bundledPreset !== null || hasBundledChannelPreset(this.adapter.platform, channelId),
       hasCachedDetection: !this.adapter.isEmbed && (this.cachedChannelRois?.rois.length ?? 0) > 0,
@@ -619,6 +751,7 @@ export class PlayerController {
     if (!this.activation.active || this.isExcluded || !this.currentVideoId) {
       // Dormant or paused: tear down overlay, CV timers, and canvas resources cleanly.
       this.stopCvTimers();
+      this.clearRebindTimer();
       if (prevActive || this.host.isMounted()) {
         this.suspendActiveOverlay();
       }
@@ -626,9 +759,12 @@ export class PlayerController {
       return;
     }
 
-    // Active: mount overlay lazily if video is available.
-    const video = this.videoObserver.getVideo() ?? this.adapter.getVideoElement();
-    if (video) {
+    // Active: mount overlay lazily (or recover from a swapped/detached <video>).
+    const adapterVideo = this.adapter.getVideoElement();
+    const observedVideo = this.videoObserver.getVideo();
+    const video =
+      adapterVideo && adapterVideo.isConnected ? adapterVideo : observedVideo;
+    if (video && video.isConnected) {
       this.ensureMountedForVideo(video);
     }
 
@@ -648,6 +784,7 @@ export class PlayerController {
 
   private suspendActiveOverlay(): void {
     this.stopCvTimers();
+    this.clearRebindTimer();
     this.clearResampleTimers();
     this.selectionTool.stop();
     this.guessPicker.close();
@@ -667,6 +804,67 @@ export class PlayerController {
     this.maskLayer.attachProximityHost(null);
     this.host.unmount();
     this.inPip = false;
+  }
+
+  private handleVideoDetached(): void {
+    this.stopCvTimers();
+    this.lastSampledRectSize = null;
+    this.maskLayer.attachProximityHost(null);
+    if (!this.host.isMounted()) {
+      this.host.unmount();
+    }
+    if (!this.activation.active || this.isExcluded || !this.currentVideoId) {
+      return;
+    }
+    this.schedulePlayerRebind(this.navEpoch, 0);
+  }
+
+  private checkForVideoSwap(): void {
+    if (!this.activation.active || this.isExcluded || !this.currentVideoId) {
+      return;
+    }
+    const observed = this.videoObserver.getVideo();
+    const current = this.adapter.getVideoElement();
+    if (!current || !current.isConnected) {
+      if (!observed) {
+        this.schedulePlayerRebind(this.navEpoch, 0);
+      }
+      return;
+    }
+    if (observed !== current || !this.host.isMounted()) {
+      this.ensureMountedForVideo(current);
+      this.syncMasksToOverlay(true, false);
+      this.syncCvLoopState("wake");
+    }
+  }
+
+  private schedulePlayerRebind(epoch: number, attempt: number): void {
+    if (epoch !== this.navEpoch || this.isExcluded || !this.activation.active || !this.currentVideoId) {
+      this.clearRebindTimer();
+      return;
+    }
+    if (attempt > MAX_REBIND_ATTEMPTS) {
+      this.clearRebindTimer();
+      return;
+    }
+
+    const candidate = this.adapter.getVideoElement();
+    if (candidate && candidate.isConnected) {
+      const container = this.adapter.getOverlayContainer(candidate);
+      if (container && container.isConnected) {
+        this.clearRebindTimer();
+        this.ensureMountedForVideo(candidate);
+        this.syncMasksToOverlay(true, false);
+        this.syncCvLoopState("wake");
+        return;
+      }
+    }
+
+    this.clearRebindTimer();
+    this.rebindTimer = window.setTimeout(() => {
+      this.rebindTimer = null;
+      this.schedulePlayerRebind(epoch, attempt + 1);
+    }, REBIND_RETRY_DELAY_MS);
   }
 
   private handleNavigationStart(): void {
@@ -703,15 +901,21 @@ export class PlayerController {
     this.toast.hide();
 
     this.currentChannel = null;
-    this.currentMetadata = { title: null, twitchCategory: null, embedChannelHint: null };
+    this.currentMetadata = {
+      title: null,
+      titleFromDom: false,
+      twitchCategory: null,
+      embedChannelHint: null,
+    };
     this.channelPreset = null;
     this.cachedChannelRois = null;
     this.bundledPreset = null;
     this.sessionMasks = [];
     this.autoMasks = [];
-    this.autoMaskStyleOverrides.clear();
+    this.autoMaskStyleOverrides = [];
     this.suppressedAutoRects = [];
     this.mutedAutoSlots = [];
+    this.storageNotice = null;
     this.autoTracker.reset();
     this.verifiedManualTracker.reset();
     this.lastSceneSignature = null;
@@ -768,6 +972,7 @@ export class PlayerController {
     let metadataChanged = false;
     if (
       metadata.title !== this.currentMetadata.title ||
+      metadata.titleFromDom !== this.currentMetadata.titleFromDom ||
       metadata.twitchCategory !== this.currentMetadata.twitchCategory ||
       metadata.embedChannelHint !== this.currentMetadata.embedChannelHint
     ) {
@@ -803,7 +1008,7 @@ export class PlayerController {
     }
 
     const video = this.adapter.getVideoElement();
-    if (video && this.activation.active) {
+    if (video && video.isConnected && this.activation.active) {
       this.ensureMountedForVideo(video);
       this.syncCvLoopState(attempt === 0 ? "load" : undefined);
     }
@@ -813,7 +1018,10 @@ export class PlayerController {
       !this.adapter.isEmbed &&
       this.adapter.platform === "twitch" &&
       !this.currentMetadata.twitchCategory;
-    const needsTitle = !this.currentMetadata.title;
+    // Do not let early document.title fallbacks terminate SPA polling while live h1 is still hydrating.
+    const needsTitle =
+      !this.currentMetadata.title ||
+      (!this.adapter.isEmbed && this.currentMetadata.titleFromDom === false && attempt < 15);
 
     const maxAttempts = this.adapter.isEmbed ? 12 : 35;
     if ((!video || needsChannel || needsTwitchCategory || needsTitle) && attempt < maxAttempts) {
@@ -827,8 +1035,9 @@ export class PlayerController {
   }
 
   private ensureMountedForVideo(video: HTMLVideoElement): void {
+    if (!video.isConnected) return;
     const container = this.adapter.getOverlayContainer(video);
-    if (!container) return;
+    if (!container || !container.isConnected) return;
 
     this.host.mount(container);
     this.host.setVisible(!this.inPip);
@@ -905,9 +1114,18 @@ export class PlayerController {
       return;
     }
 
-    const video = this.videoObserver.getVideo() ?? this.adapter.getVideoElement();
-    if (!video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+    const observedVideo = this.videoObserver.getVideo();
+    const adapterVideo = this.adapter.getVideoElement();
+    const video = adapterVideo && adapterVideo.isConnected ? adapterVideo : observedVideo;
+    if (!video || !video.isConnected || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+      if (!video) {
+        this.handleVideoDetached();
+      }
       return;
+    }
+
+    if (video !== observedVideo || !this.host.isMounted()) {
+      this.ensureMountedForVideo(video);
     }
 
     this.ensureCanvasProbeRun();
@@ -916,11 +1134,7 @@ export class PlayerController {
       return;
     }
 
-    const frame = this.frameSampler.captureVideoFrame(
-      video,
-      CV_FRAME_MAX_WIDTH,
-      CV_FRAME_MAX_HEIGHT,
-    );
+    const frame = this.captureCvVideoFrame(video);
     if (!frame) {
       return;
     }
@@ -978,12 +1192,10 @@ export class PlayerController {
       { immediateHide: isSeek },
     );
 
-    const visibleManualMasks: MaskDefinition[] = [
-      ...staticManualMasks.filter((m) => !m.hidden),
-      ...verifiedManualEntries
-        .filter((e) => !e.mask.hidden && visibleVerifiedManualIds.has(e.mask.id))
-        .map((e) => e.mask),
-    ];
+    const visibleManualMasks = this.selectVisibleManualMasks(
+      manualEntries,
+      visibleVerifiedManualIds,
+    );
 
     // 2. Collect Tier 2 (cached + active/hidden tracks) & Tier 3 (bundled) fast-path hits.
     const fastAutoDetections: TemporalDetectionInput[] = [];
@@ -1126,7 +1338,7 @@ export class PlayerController {
 
       if (renderedMasks.length > 0 && !this.inPip) {
         this.maskLayer.refreshFills(
-          () => this.captureCurrentVideoFrame(640) ?? frame,
+          () => this.captureCurrentVideoFrame(SNAP_FRAME_MAX_WIDTH, SNAP_FRAME_MAX_HEIGHT) ?? frame,
           false,
         );
         void this.maybeShowFirstRunToast();
@@ -1136,6 +1348,12 @@ export class PlayerController {
       }
 
       void notifyBackgroundBadge(renderedMasks.length);
+    } else if (renderedMasks.length > 0 && !this.inPip) {
+      this.maskLayer.refreshStaleRimFills(
+        frame,
+        () => this.captureCurrentVideoFrame(SNAP_FRAME_MAX_WIDTH, SNAP_FRAME_MAX_HEIGHT),
+        { force: largeSceneChange, minLuminanceDelta: 14 },
+      );
     }
 
     // 6. If paused on a newly discovered candidate during load/seek, schedule one confirmation tick so paused videos still mask promptly without ongoing idle polling.
@@ -1246,7 +1464,7 @@ export class PlayerController {
     const defaultStyle = sanitizeMaskStyle("eval", this.settings.defaultMaskStyle);
     return bars.map((bar) => {
       const id = `auto:${bar.id}`;
-      const override = this.autoMaskStyleOverrides.get(id);
+      const override = this.findAutoMaskStyleOverride({ id, rect: bar.rect });
       const style = sanitizeMaskStyle("eval", override?.style ?? defaultStyle);
       const mask: MaskDefinition = {
         id,
@@ -1424,7 +1642,12 @@ export class PlayerController {
     const result = gradeEvalGuess(frame, mask.rect, guess, this.settings.peekDurationMs);
 
     const cssRect = this.maskLayer.getMaskCssRect(maskId);
-    this.guessPicker.flashGradeOutline(cssRect, result.outlineTone, result.revealDurationMs);
+    this.guessPicker.flashGradeOutline(
+      cssRect,
+      result.outlineTone,
+      result.revealDurationMs,
+      result.actualBucket,
+    );
     this.peekController.triggerTimedPeek(maskId, result.revealDurationMs);
   }
 
@@ -1555,7 +1778,8 @@ export class PlayerController {
       return { verificationMode: "static" };
     }
 
-    const frame = this.captureCurrentVideoFrame(CV_FRAME_MAX_WIDTH, CV_FRAME_MAX_HEIGHT);
+    const video = this.videoObserver.getVideo() ?? this.adapter.getVideoElement();
+    const frame = video ? this.captureCvVideoFrame(video) : null;
     if (!frame) {
       return { verificationMode: "static" };
     }
@@ -1602,7 +1826,10 @@ export class PlayerController {
 
     // Creating a new manual mask OR redrawing/pinning an auto-detected mask manually.
     if (commit.replaceMaskId && commit.replaceScope === "auto") {
-      this.autoMaskStyleOverrides.delete(commit.replaceMaskId);
+      this.autoMaskStyleOverrides = this.autoMaskStyleOverrides.filter(
+        (slot) =>
+          slot.id !== commit.replaceMaskId && !rectsOverlapForMaskDedupe(slot.rect, commit.rect),
+      );
       this.mutedAutoSlots = this.mutedAutoSlots.filter(
         (slot) =>
           slot.id !== commit.replaceMaskId && !rectsOverlapForMaskDedupe(slot.rect, commit.rect),
@@ -1628,25 +1855,37 @@ export class PlayerController {
     }
 
     if (!this.adapter.isEmbed && commit.scope === "channel" && this.currentChannel) {
-      const existingMasks = this.channelPreset?.variants[0]?.masks ?? [];
+      const firstVariant = this.channelPreset?.variants[0];
+      const existingMasks = firstVariant?.masks ?? [];
       const combined = [...existingMasks, newMask];
+      const updatedFirstVariant: LayoutVariant = {
+        ...(firstVariant ?? { id: "v1", name: "Manual", masks: [] }),
+        masks: combined,
+        verificationMode: this.computeVariantVerificationMode(combined),
+      };
       const nextPreset: ChannelPreset = {
         schemaVersion: 1,
         platform: this.adapter.platform,
         channelId: this.currentChannel.channelId,
         displayName: this.currentChannel.displayName ?? this.channelPreset?.displayName,
         variants: [
-          {
-            id: this.channelPreset?.variants[0]?.id ?? "v1",
-            name: this.channelPreset?.variants[0]?.name ?? "Manual",
-            masks: combined,
-            verificationMode: this.computeVariantVerificationMode(combined),
-          },
+          updatedFirstVariant,
+          ...(this.channelPreset?.variants.slice(1) ?? []),
         ],
         updatedAt: Date.now(),
       };
 
-      this.channelPreset = await saveChannelPreset(nextPreset);
+      const saved = await saveChannelPreset(nextPreset);
+      if (saved) {
+        this.channelPreset = saved;
+        this.storageNotice = null;
+      } else {
+        this.sessionMasks = [...this.sessionMasks, newMask];
+        this.storageNotice = "Sync storage full or busy. Saved mask for this video only.";
+        if (!this.settings.streamerMode && this.host.isMounted() && !this.inPip) {
+          this.toast.show(this.host.hostElement, this.storageNotice);
+        }
+      }
     } else {
       this.sessionMasks = [...this.sessionMasks, newMask];
     }
@@ -1671,13 +1910,11 @@ export class PlayerController {
       const existing = this.autoMasks.find((m) => m.id === maskId);
       if (!existing) return;
       const safeStyle = sanitizeMaskStyle("eval", patch.style ?? existing.style);
-      const nextOverride: { style: MaskFillStyle; solidVariant?: SolidColorVariant } = {
-        style: safeStyle,
-      };
-      if (safeStyle === "solid") {
-        nextOverride.solidVariant = patch.solidVariant ?? this.settings.defaultSolidVariant;
-      }
-      this.autoMaskStyleOverrides.set(maskId, nextOverride);
+      const nextSolidVariant =
+        safeStyle === "solid"
+          ? (patch.solidVariant ?? this.settings.defaultSolidVariant)
+          : undefined;
+      this.upsertAutoMaskStyleOverride(existing, safeStyle, nextSolidVariant);
       this.refreshAutoMaskStylesFromSettings();
       this.syncMasksToOverlay(true, false);
       return;
@@ -1703,37 +1940,51 @@ export class PlayerController {
     }
 
     if (!this.adapter.isEmbed && this.channelPreset && this.currentChannel) {
-      const variant = this.channelPreset.variants[0];
+      const tagged = this.getAllManualMasks().find(
+        (entry) => entry.scope === "channel" && entry.mask.id === maskId,
+      );
+      const targetVariantIndex = tagged?.variantIndex ?? 0;
+      const targetRawMaskId = tagged?.rawMaskId ?? maskId;
+      const variant = this.channelPreset.variants[targetVariantIndex];
       if (!variant) return;
 
       let changed = false;
       const nextMasks = variant.masks.map((mask) => {
-        if (mask.id !== maskId) return mask;
+        if (mask.id !== targetRawMaskId) return mask;
         const effectivePatch = this.resolveMaskUpdatePatch(mask, patch);
         const next = updateMaskDefinition(mask, effectivePatch, this.settings.defaultSolidVariant);
         if (!next) return mask;
         changed = true;
         if (next.role === "eval" && next.verificationMode === "verified") {
-          this.verifiedManualTracker.markVerified(next.id);
+          this.verifiedManualTracker.markVerified(maskId);
         }
         return next;
       });
 
       if (!changed) return;
 
+      const nextVariants = this.channelPreset.variants.map((v, idx) =>
+        idx === targetVariantIndex
+          ? {
+              ...v,
+              masks: nextMasks,
+              verificationMode: this.computeVariantVerificationMode(nextMasks),
+            }
+          : v,
+      );
+
       const nextPreset: ChannelPreset = {
         ...this.channelPreset,
-        variants: [
-          {
-            ...variant,
-            masks: nextMasks,
-            verificationMode: this.computeVariantVerificationMode(nextMasks),
-          },
-          ...this.channelPreset.variants.slice(1),
-        ],
+        variants: nextVariants,
         updatedAt: Date.now(),
       };
-      this.channelPreset = await saveChannelPreset(nextPreset);
+      const saved = await saveChannelPreset(nextPreset);
+      if (saved) {
+        this.channelPreset = saved;
+        this.storageNotice = null;
+      } else {
+        this.storageNotice = "Sync storage full or busy. Could not save mask changes.";
+      }
       this.recomputeActivation(true);
     }
   }
@@ -1797,41 +2048,55 @@ export class PlayerController {
     await this.handleUpdateMask(maskId, scope, { hidden });
   }
 
-  private async handleDeleteMask(maskId: string, scope: MaskScope): Promise<void> {
-    if (scope === "auto") {
-      const target = this.autoMasks.find((m) => m.id === maskId);
-      if (target) {
-        this.suppressedAutoRects.push(target.rect);
-        this.autoMasks = this.autoMasks.filter((m) => m.id !== maskId);
-        this.autoMaskStyleOverrides.delete(maskId);
-        this.syncMasksToOverlay(false, false);
-      }
-      return;
-    }
-
+  private async handleDeleteMask(maskId: string, scope: "channel" | "session"): Promise<void> {
     if (scope === "session") {
       this.sessionMasks = this.sessionMasks.filter((m) => m.id !== maskId);
     } else if (!this.adapter.isEmbed && this.channelPreset && this.currentChannel) {
-      const variant = this.channelPreset.variants[0];
+      const tagged = this.getAllManualMasks().find(
+        (entry) => entry.scope === "channel" && entry.mask.id === maskId,
+      );
+      const targetVariantIndex = tagged?.variantIndex ?? 0;
+      const targetRawMaskId = tagged?.rawMaskId ?? maskId;
+      const variant = this.channelPreset.variants[targetVariantIndex];
       if (variant) {
-        const remaining = variant.masks.filter((m) => m.id !== maskId);
-        if (remaining.length === 0) {
-          await deleteChannelPreset(this.adapter.platform, this.currentChannel.channelId);
-          this.channelPreset = null;
+        const remaining = variant.masks.filter((m) => m.id !== targetRawMaskId);
+        const nextVariants =
+          remaining.length === 0
+            ? this.channelPreset.variants.filter((_, idx) => idx !== targetVariantIndex)
+            : this.channelPreset.variants.map((v, idx) =>
+                idx === targetVariantIndex
+                  ? {
+                      ...v,
+                      masks: remaining,
+                      verificationMode: this.computeVariantVerificationMode(remaining),
+                    }
+                  : v,
+              );
+
+        if (nextVariants.length === 0) {
+          const deleted = await deleteChannelPreset(
+            this.adapter.platform,
+            this.currentChannel.channelId,
+          );
+          if (deleted) {
+            this.channelPreset = null;
+            this.storageNotice = null;
+          } else {
+            this.storageNotice = "Sync storage busy. Could not delete channel preset.";
+          }
         } else {
           const nextPreset: ChannelPreset = {
             ...this.channelPreset,
-            variants: [
-              {
-                ...variant,
-                masks: remaining,
-                verificationMode: this.computeVariantVerificationMode(remaining),
-              },
-              ...this.channelPreset.variants.slice(1),
-            ],
+            variants: nextVariants,
             updatedAt: Date.now(),
           };
-          this.channelPreset = await saveChannelPreset(nextPreset);
+          const saved = await saveChannelPreset(nextPreset);
+          if (saved) {
+            this.channelPreset = saved;
+            this.storageNotice = null;
+          } else {
+            this.storageNotice = "Sync storage full or busy. Could not update channel preset.";
+          }
         }
       }
     }
@@ -1842,10 +2107,15 @@ export class PlayerController {
   private async handleClearMasks(): Promise<number> {
     const total = this.buildMaskSummaries().length;
     if (!this.adapter.isEmbed && this.currentChannel) {
-      await Promise.all([
+      const [deleted] = await Promise.all([
         deleteChannelPreset(this.adapter.platform, this.currentChannel.channelId),
         deleteCachedChannelRois(this.adapter.platform, this.currentChannel.channelId),
       ]);
+      if (!deleted) {
+        this.storageNotice = "Sync storage busy. Cleared masks for this session.";
+      } else {
+        this.storageNotice = null;
+      }
     }
     for (const autoMask of this.autoMasks) {
       this.suppressedAutoRects.push(autoMask.rect);
@@ -1854,7 +2124,7 @@ export class PlayerController {
     this.cachedChannelRois = null;
     this.sessionMasks = [];
     this.autoMasks = [];
-    this.autoMaskStyleOverrides.clear();
+    this.autoMaskStyleOverrides = [];
     this.mutedAutoSlots = [];
     this.autoTracker.reset();
     this.verifiedManualTracker.reset();
@@ -1863,69 +2133,8 @@ export class PlayerController {
     return total;
   }
 
-  private async handleSetFillStyle(
-    style: MaskFillStyle,
-    solidVariant?: SolidColorVariant,
-  ): Promise<void> {
-    const safeStyle = sanitizeMaskStyle("eval", style);
-    const nextSolidVariant = solidVariant ?? this.settings.defaultSolidVariant;
-
-    this.settings = await saveSettings({
-      defaultMaskStyle: safeStyle,
-      defaultSolidVariant: nextSolidVariant,
-    });
-    this.maskLayer.setSettings(this.settings);
-
-    const applyStyleToMask = (mask: MaskDefinition): MaskDefinition => {
-      if (mask.role !== "eval" && mask.style === "blur") {
-        return mask;
-      }
-      const effectiveStyle = sanitizeMaskStyle(mask.role, safeStyle);
-      const updated: MaskDefinition = {
-        ...mask,
-        style: effectiveStyle,
-      };
-      if (effectiveStyle === "solid") {
-        updated.solidVariant = nextSolidVariant;
-      } else {
-        delete updated.solidVariant;
-      }
-      return updated;
-    };
-
-    if (this.sessionMasks.length > 0) {
-      this.sessionMasks = this.sessionMasks.map(applyStyleToMask);
-    }
-
-    if (this.autoMasks.length > 0) {
-      this.autoMaskStyleOverrides.clear();
-      this.refreshAutoMaskStylesFromSettings();
-    }
-
-    if (!this.adapter.isEmbed && this.channelPreset && this.currentChannel) {
-      const updatedPreset: ChannelPreset = {
-        ...this.channelPreset,
-        variants: this.channelPreset.variants.map((variant) => ({
-          ...variant,
-          masks: variant.masks.map(applyStyleToMask),
-        })),
-        updatedAt: Date.now(),
-      };
-      this.channelPreset = await saveChannelPreset(updatedPreset);
-    }
-
-    if (this.activation.active) {
-      this.syncMasksToOverlay(true, false);
-    }
-  }
-
-  private buildShareCodeForActiveMasks(): string | null {
-    const rendered = this.getRenderedMasks();
-    const sourceMasks =
-      rendered.length > 0 ? rendered : this.getAllManualMasks().map((entry) => entry.mask);
-    if (sourceMasks.length === 0) return null;
-
-    const exportMasks: MaskDefinition[] = sourceMasks.map((mask, index) => {
+  private cleanMasksForExport(masks: readonly MaskDefinition[]): MaskDefinition[] {
+    return masks.map((mask, index) => {
       const clean: MaskDefinition = {
         id: `m${index + 1}`,
         rect: mask.rect,
@@ -1951,22 +2160,67 @@ export class PlayerController {
       }
       return clean;
     });
+  }
 
-    const variant: LayoutVariant = {
-      id: this.channelPreset?.variants[0]?.id ?? "v1",
-      name: this.channelPreset?.variants[0]?.name ?? "Active Layout",
-      masks: exportMasks,
-      verificationMode: this.computeVariantVerificationMode(exportMasks),
+  private buildShareCodeForActiveMasks(): string | null {
+    const manualEntries = this.getAllManualMasks();
+    const allManualMasks = manualEntries.map((entry) => entry.mask);
+    const activeAutoMasks = this.getVisibleAutoMasks(allManualMasks);
+
+    if (allManualMasks.length === 0 && activeAutoMasks.length === 0) {
+      return null;
+    }
+
+    const buildVariant = (
+      base: Partial<LayoutVariant>,
+      rawMasks: readonly MaskDefinition[],
+      fallbackId: string,
+      fallbackName: string,
+    ): LayoutVariant => {
+      const exportMasks = this.cleanMasksForExport(rawMasks);
+      const variant: LayoutVariant = {
+        id: base.id ?? fallbackId,
+        name: base.name ?? fallbackName,
+        masks: exportMasks,
+        verificationMode: this.computeVariantVerificationMode(exportMasks),
+      };
+      if (base.aspectRatio !== undefined) {
+        variant.aspectRatio = base.aspectRatio;
+      }
+      const evalSides = new Set(
+        exportMasks
+          .filter((m) => m.role === "eval" && m.boardSide)
+          .map((m) => m.boardSide!),
+      );
+      if (evalSides.size === 1) {
+        variant.boardSide = Array.from(evalSides)[0];
+      } else if (base.boardSide) {
+        variant.boardSide = base.boardSide;
+      }
+      return variant;
     };
 
-    const evalSides = new Set(
-      exportMasks
-        .filter((m) => m.role === "eval" && m.boardSide)
-        .map((m) => m.boardSide!),
-    );
-    if (evalSides.size === 1) {
-      variant.boardSide = Array.from(evalSides)[0];
+    const variants: LayoutVariant[] = [];
+    if (this.channelPreset && this.channelPreset.variants.length > 0) {
+      const firstVariant = this.channelPreset.variants[0]!;
+      const primaryCombined = [...firstVariant.masks, ...this.sessionMasks, ...activeAutoMasks];
+      if (primaryCombined.length > 0) {
+        variants.push(buildVariant(firstVariant, primaryCombined, "v1", "Manual"));
+      }
+      for (let i = 1; i < this.channelPreset.variants.length; i++) {
+        const extra = this.channelPreset.variants[i]!;
+        if (extra.masks.length > 0) {
+          variants.push(buildVariant(extra, extra.masks, `v${i + 1}`, `Layout ${i + 1}`));
+        }
+      }
+    } else {
+      const combined = [...this.sessionMasks, ...activeAutoMasks];
+      if (combined.length > 0) {
+        variants.push(buildVariant({}, combined, "v1", "Active Layout"));
+      }
     }
+
+    if (variants.length === 0) return null;
 
     try {
       return encodeShareCode({
@@ -1974,7 +2228,7 @@ export class PlayerController {
         platform: this.adapter.platform,
         channelId: this.currentChannel?.channelId ?? undefined,
         displayName: this.currentChannel?.displayName ?? this.channelPreset?.displayName,
-        variants: [variant],
+        variants,
       });
     } catch {
       return null;
@@ -2031,6 +2285,8 @@ export class PlayerController {
       autoMaskCount,
       autoDetectActive,
       autoDetectPhase: autoDetectActive ? this.autoTracker.getSnapshot().phase : "searching",
+      suppressedAutoCount: this.suppressedAutoRects.length,
+      storageNotice: this.storageNotice,
       selecting: this.selectionTool.isActive(),
       canvasReadback: this.frameSampler.getStatus(),
       defaultMaskStyle: this.settings.defaultMaskStyle,
@@ -2041,16 +2297,9 @@ export class PlayerController {
   }
 
   private async handlePopupMessage(message: PopupToContentMessage): Promise<ContentResponse> {
-    if (
-      this.adapter.isEmbed &&
-      message.type === "KB_GET_STATUS" &&
-      !this.adapter.getVideoElement()
-    ) {
-      await new Promise((resolve) => window.setTimeout(resolve, 40));
-    }
-
     switch (message.type) {
       case "KB_GET_STATUS":
+        this.checkForVideoSwap();
         return { ok: true, status: this.buildStatus() };
 
       case "KB_TOGGLE_TAB_ACTIVE": {
@@ -2084,9 +2333,10 @@ export class PlayerController {
       }
 
       case "KB_UPDATE_SETTINGS": {
+        // Popup persists once via saveSettings(); apply in-memory here to avoid double storage.sync writes.
         const prevAutoEffective = this.isAutoDetectEffective();
         const prevAutoSetting = this.settings.autoDetectEnabled;
-        this.settings = await saveSettings(message.patch);
+        this.settings = normalizeUserSettings({ ...this.settings, ...message.patch });
         if (!prevAutoSetting && this.settings.autoDetectEnabled) {
           // Re-enabling Auto-Detect clears per-video dismissed/muted auto masks so detection starts fresh.
           this.suppressedAutoRects = [];
@@ -2167,10 +2417,6 @@ export class PlayerController {
         const clearedCount = await this.handleClearMasks();
         return { ok: true, clearedCount };
       }
-
-      case "KB_SET_FILL_STYLE":
-        await this.handleSetFillStyle(message.style, message.solidVariant);
-        return { ok: true, status: this.buildStatus() };
     }
   }
 
@@ -2178,6 +2424,13 @@ export class PlayerController {
     if (this.domWaitTimer !== null) {
       window.clearTimeout(this.domWaitTimer);
       this.domWaitTimer = null;
+    }
+  }
+
+  private clearRebindTimer(): void {
+    if (this.rebindTimer !== null) {
+      window.clearTimeout(this.rebindTimer);
+      this.rebindTimer = null;
     }
   }
 
@@ -2213,6 +2466,7 @@ export class PlayerController {
 
   private clearAllTimers(): void {
     this.clearDomWaitTimer();
+    this.clearRebindTimer();
     this.clearResampleTimers();
     this.stopCvTimers();
   }

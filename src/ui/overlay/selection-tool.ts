@@ -22,6 +22,13 @@ import type {
   PixelRect,
   SolidColorVariant,
 } from "../../core/types.js";
+import {
+  type FillChoice,
+  fromFillChoice,
+  toFillChoice,
+  toUiRoleValue,
+  type UiRole,
+} from "../shared/ui-helpers.js";
 
 export type SelectionSaveScope = "channel" | "video";
 export type ReplaceMaskScope = "channel" | "session" | "auto";
@@ -55,33 +62,11 @@ export interface SelectionToolCallbacks {
   onCancel: () => void;
 }
 
-type UiRole = "eval" | "lines";
-type HudFillChoice = "auto" | "slate" | "black" | "blur";
-
 const HOVER_THROTTLE_MS = 100; // ~10 fps hover preview
 const DRAG_THRESHOLD_PX = 5;
 const MIN_DRAG_NORMALIZED = 0.004;
 const HUD_MARGIN_PX = 8;
-
-function toUiRole(role: MaskRole | undefined): UiRole {
-  return role === "eval" || role === undefined ? "eval" : "lines";
-}
-
-function toHudFillChoice(style: MaskFillStyle, solidVariant: SolidColorVariant): HudFillChoice {
-  if (style === "blur") return "blur";
-  if (style === "solid") return solidVariant === "black" ? "black" : "slate";
-  return "auto";
-}
-
-function fromHudFillChoice(choice: HudFillChoice): {
-  style: MaskFillStyle;
-  solidVariant?: SolidColorVariant;
-} {
-  if (choice === "blur") return { style: "blur" };
-  if (choice === "black") return { style: "solid", solidVariant: "black" };
-  if (choice === "slate") return { style: "solid", solidVariant: "slate" };
-  return { style: "sampled" };
-}
+const NARROW_HUD_AUTOCOLLAPSE_WIDTH = 520;
 
 export class SelectionTool {
   private container: HTMLDivElement;
@@ -95,7 +80,7 @@ export class SelectionTool {
   private chipLabel: HTMLSpanElement;
   private redrawTag: HTMLSpanElement;
   private roleButtons: Record<UiRole, HTMLButtonElement>;
-  private fillButtons: Record<HudFillChoice, HTMLButtonElement>;
+  private fillButtons: Record<FillChoice, HTMLButtonElement>;
   private channelBtn: HTMLButtonElement;
   private videoBtn: HTMLButtonElement;
   private cancelBtn: HTMLButtonElement;
@@ -106,7 +91,7 @@ export class SelectionTool {
   private canvasDegraded = false;
   private saveScope: SelectionSaveScope = "channel";
   private selectedRole: UiRole = "eval";
-  private selectedFill: HudFillChoice = "auto";
+  private selectedFill: FillChoice = "auto";
   private replaceMaskId: string | undefined;
   private replaceScope: ReplaceMaskScope | undefined;
 
@@ -138,7 +123,7 @@ export class SelectionTool {
 
     this.hud = document.createElement("div");
     this.hud.className = "kb-hud";
-    this.hud.setAttribute("role", "dialog");
+    this.hud.setAttribute("role", "toolbar");
     this.hud.setAttribute("aria-label", "Mask selection controls");
 
     this.gripBtn = document.createElement("button");
@@ -265,7 +250,7 @@ export class SelectionTool {
       this.setRole("lines");
     });
 
-    (Object.keys(this.fillButtons) as HudFillChoice[]).forEach((choice) => {
+    (Object.keys(this.fillButtons) as FillChoice[]).forEach((choice) => {
       this.fillButtons[choice].addEventListener("click", () => {
         if (this.fillButtons[choice].disabled) return;
         this.setFill(choice);
@@ -348,9 +333,9 @@ export class SelectionTool {
     this.redrawTag.hidden = !isRedraw;
     this.chipLabel.textContent = isRedraw ? "Redraw" : "Mask";
 
-    const initialRole: UiRole = toUiRole(options.role);
+    const initialRole: UiRole = toUiRoleValue(options.role);
     const safeStyle = sanitizeMaskStyle(initialRole, options.style ?? "sampled");
-    this.selectedFill = toHudFillChoice(safeStyle, options.solidVariant ?? "slate");
+    this.selectedFill = toFillChoice(safeStyle, options.solidVariant ?? "slate");
     this.setRole(initialRole);
 
     if (isRedraw && options.replaceScope !== "auto") {
@@ -372,15 +357,17 @@ export class SelectionTool {
     }
 
     if (options.canvasDegraded) {
-      this.showHint("Privacy shield active. Drag a box over the region.");
+      this.showHint("Privacy shield active. Drag a box over the region.", "warn");
     } else {
-      this.clearHint();
+      this.showHint("Click bar or drag", "info");
     }
 
     this.hidePreview();
     this.resetHudPosition();
-    this.setHudCollapsed(false);
     this.backdrop.hidden = false;
+    const isNarrow =
+      this.backdrop.clientWidth > 0 && this.backdrop.clientWidth < NARROW_HUD_AUTOCOLLAPSE_WIDTH;
+    this.setHudCollapsed(isNarrow);
     this.updateHudGhostState();
     window.addEventListener("keydown", this.handleKeyDown, { capture: true });
     window.addEventListener("resize", this.handleWindowResize, { passive: true });
@@ -432,10 +419,10 @@ export class SelectionTool {
     }
   }
 
-  private setFill(fill: HudFillChoice): void {
+  private setFill(fill: FillChoice): void {
     const safeFill = this.selectedRole === "eval" && fill === "blur" ? "auto" : fill;
     this.selectedFill = safeFill;
-    (Object.keys(this.fillButtons) as HudFillChoice[]).forEach((choice) => {
+    (Object.keys(this.fillButtons) as FillChoice[]).forEach((choice) => {
       this.fillButtons[choice].setAttribute("aria-pressed", choice === safeFill ? "true" : "false");
     });
   }
@@ -555,14 +542,15 @@ export class SelectionTool {
     this.updateHudGhostState();
   };
 
-  private showHint(text: string): void {
+  private showHint(text: string, tone: "warn" | "info" = "warn"): void {
     this.hintEl.textContent = text;
+    this.hintEl.classList.toggle("kb-hud-hint--info", tone === "info");
     this.hintEl.classList.add("kb-hud-hint--visible");
   }
 
   private clearHint(): void {
     this.hintEl.textContent = "";
-    this.hintEl.classList.remove("kb-hud-hint--visible");
+    this.hintEl.classList.remove("kb-hud-hint--visible", "kb-hud-hint--info");
   }
 
   private hidePreview(): void {
@@ -590,7 +578,7 @@ export class SelectionTool {
   private commitRect(rect: NormalizedRect): void {
     const scope = this.saveScope;
     const role: MaskRole = this.selectedRole;
-    const { style: rawStyle, solidVariant } = fromHudFillChoice(this.selectedFill);
+    const { style: rawStyle, solidVariant } = fromFillChoice(this.selectedFill);
     const style = sanitizeMaskStyle(role, rawStyle);
     const replaceMaskId = this.replaceMaskId;
     const replaceScope = this.replaceScope;

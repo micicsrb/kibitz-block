@@ -14,6 +14,9 @@
   --kb-accent: #3b82f6;
   --kb-accent-hover: #2563eb;
   --kb-ok: #86efac;
+  --kb-warn: #fcd34d;
+  --kb-warn-bg: rgba(245, 158, 11, 0.14);
+  --kb-warn-border: rgba(245, 158, 11, 0.38);
   --kb-err: #fca5a5;
   --kb-danger-bg: rgba(239, 68, 68, 0.14);
   --kb-danger-border: rgba(239, 68, 68, 0.35);
@@ -144,6 +147,15 @@ body {
   gap: 10px;
 }
 
+.kb-check-row--disabled {
+  opacity: 0.52;
+}
+
+.kb-check-row--disabled .kb-checkbox,
+.kb-check-row--disabled .kb-check-label {
+  cursor: not-allowed;
+}
+
 .kb-checkbox {
   width: 18px;
   height: 18px;
@@ -263,6 +275,10 @@ body {
 
 .kb-field-row--indented {
   padding-inline-start: 28px;
+}
+
+.kb-field-row[hidden] {
+  display: none;
 }
 
 .kb-field-info {
@@ -394,6 +410,10 @@ body {
 
 .kb-inline-msg--ok {
   color: var(--kb-ok);
+}
+
+.kb-inline-msg--warn {
+  color: var(--kb-warn);
 }
 
 .kb-inline-msg--error {
@@ -565,8 +585,21 @@ body {
   color: var(--kb-err);
 }
 
-.kb-btn--danger:hover {
-  background: rgba(239, 68, 68, 0.24);
+.kb-btn--danger:hover,
+.kb-btn--confirm {
+  background: rgba(239, 68, 68, 0.26);
+  border-color: rgba(239, 68, 68, 0.52);
+  color: #fecaca;
+}
+
+.kb-btn--warn {
+  border: 1px solid var(--kb-warn-border);
+  background: var(--kb-warn-bg);
+  color: var(--kb-warn);
+}
+
+.kb-btn--warn:hover {
+  background: rgba(245, 158, 11, 0.24);
 }
 
 .kb-about-card {

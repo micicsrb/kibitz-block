@@ -10,7 +10,6 @@ import {
   mergeCachedRoiEntries,
   rectsOverlapForMaskDedupe,
   resolveMaskVerificationMode,
-  selectGuessTargetEvalMask,
   VerifiedManualMaskTracker,
 } from "../src/core/presets/mask-merge.js";
 import type { CachedRoiEntry, MaskDefinition, NormalizedRect } from "../src/core/types.js";
@@ -124,73 +123,6 @@ describe("mask-merge & overlap deduplication", () => {
     expect(merged).toHaveLength(2);
     expect(merged[0]?.lastVerifiedAt).toBe(5000);
     expect(merged[1]?.lastVerifiedAt).toBe(4000);
-  });
-
-  it("targets hovered/nearest eval bar first for Guess-the-Eval, falling back to largest by area", () => {
-    // Deliberately put the smaller mini-board eval bar at index 0 to prove largest-by-area wins over index 0.
-    const miniEval = {
-      id: "auto:mini",
-      role: "eval" as const,
-      rect: { x: 0.789, y: 0.577, w: 0.008, h: 0.282 },
-      cssRect: { x: 789, y: 346, width: 8, height: 169 },
-      hovered: false,
-      peeking: false,
-    };
-    const mainEval = {
-      id: "auto:main",
-      role: "eval" as const,
-      rect: { x: 0.032, y: 0.114, w: 0.024, h: 0.745 },
-      cssRect: { x: 32, y: 68, width: 24, height: 447 },
-      hovered: false,
-      peeking: false,
-    };
-    const hugeLines = {
-      id: "m_lines",
-      role: "lines" as const,
-      rect: { x: 0.5, y: 0.05, w: 0.45, h: 0.3 },
-      cssRect: { x: 500, y: 30, width: 450, height: 180 },
-      hovered: true,
-      peeking: false,
-    };
-
-    // 1. No pointer / pointer far away -> picks largest eval mask by area (mainEval, NOT miniEval or hugeLines).
-    expect(selectGuessTargetEvalMask([miniEval, mainEval, hugeLines], null)?.id).toBe("auto:main");
-    expect(
-      selectGuessTargetEvalMask([miniEval, mainEval, hugeLines], { x: 400, y: 200 })?.id,
-    ).toBe("auto:main");
-
-    // 2. Pointer near miniEval (within proximity radius) -> targets miniEval.
-    expect(
-      selectGuessTargetEvalMask([miniEval, mainEval, hugeLines], { x: 775, y: 400 })?.id,
-    ).toBe("auto:mini");
-
-    // 3. Directly hovering miniEval -> targets miniEval.
-    expect(
-      selectGuessTargetEvalMask(
-        [{ ...miniEval, hovered: true }, mainEval, hugeLines],
-        { x: 50, y: 100 },
-      )?.id,
-    ).toBe("auto:mini");
-
-    // 4. When mainEval is already peeking (revealed after a guess), pressing E targets remaining hidden miniEval.
-    expect(
-      selectGuessTargetEvalMask(
-        [miniEval, { ...mainEval, peeking: true }, hugeLines],
-        null,
-      )?.id,
-    ).toBe("auto:mini");
-
-    // 5. When all eval bars are already peeking, returns null cleanly.
-    expect(
-      selectGuessTargetEvalMask(
-        [
-          { ...miniEval, peeking: true },
-          { ...mainEval, peeking: true },
-          hugeLines,
-        ],
-        null,
-      ),
-    ).toBeNull();
   });
 });
 

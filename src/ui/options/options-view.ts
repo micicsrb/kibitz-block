@@ -12,6 +12,7 @@ import {
   normalizeRecordedPeekKey,
   normalizeUserSettings,
   parseChannelRuleKey,
+  PLAYER_SHORTCUT_WARNINGS,
   updateChannelRules,
 } from "../../core/presets/schema.js";
 import {
@@ -23,46 +24,29 @@ import {
 import type {
   ActivationMode,
   ChannelPreset,
-  MaskFillStyle,
   PlatformId,
-  SolidColorVariant,
   UserSettings,
 } from "../../core/types.js";
 import {
+  clearAllCachedChannelRois,
   deleteChannelPreset,
   listAllChannelPresets,
+  loadChannelPreset,
   loadSettings,
   onSyncStorageChanged,
   PRESET_KEY_PREFIX,
+  resetSettingsToDefaults,
   saveChannelPreset,
   saveSettings,
   SETTINGS_STORAGE_KEY,
 } from "../../platforms/webext/storage.js";
-
-type DefaultFillChoice = "auto" | "slate" | "black";
-
-function toDefaultFillChoice(
-  style: MaskFillStyle,
-  solidVariant: SolidColorVariant,
-): DefaultFillChoice {
-  if (style === "solid") {
-    return solidVariant === "black" ? "black" : "slate";
-  }
-  return "auto";
-}
-
-function fromDefaultFillChoice(choice: DefaultFillChoice): {
-  defaultMaskStyle: MaskFillStyle;
-  defaultSolidVariant: SolidColorVariant;
-} {
-  if (choice === "black") {
-    return { defaultMaskStyle: "solid", defaultSolidVariant: "black" };
-  }
-  if (choice === "slate") {
-    return { defaultMaskStyle: "solid", defaultSolidVariant: "slate" };
-  }
-  return { defaultMaskStyle: "sampled", defaultSolidVariant: "slate" };
-}
+import {
+  bindTwoClickConfirm,
+  copyTextToClipboard,
+  type DefaultFillChoice,
+  fromDefaultFillChoice,
+  toDefaultFillChoice,
+} from "../shared/ui-helpers.js";
 
 function formatDurationSeconds(ms: number): string {
   return `${(ms / 1000).toFixed(ms % 1000 === 0 ? 1 : 2)} s`;
@@ -83,35 +67,11 @@ function summarizePresetMasks(preset: ChannelPreset): string {
   return parts.join(", ") || "0 masks";
 }
 
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fallback below
-  }
-
-  try {
-    const el = document.createElement("textarea");
-    el.value = text;
-    el.setAttribute("readonly", "");
-    el.style.position = "fixed";
-    el.style.opacity = "0";
-    document.body.appendChild(el);
-    el.select();
-    const ok = document.execCommand("copy");
-    el.remove();
-    return ok;
-  } catch {
-    return false;
-  }
-}
-
 export async function initOptionsView(): Promise<void> {
   const saveStatusEl = document.getElementById("kb-save-status");
   const enabledInput = document.getElementById("opt-enabled") as HTMLInputElement | null;
+  const autoDetectRow = document.getElementById("opt-auto-detect-row");
+  const autoDetectDesc = document.getElementById("opt-auto-detect-desc");
   const autoDetectInput = document.getElementById("opt-auto-detect") as HTMLInputElement | null;
   const modeRadios = Array.from(
     document.querySelectorAll<HTMLInputElement>('input[name="activationMode"]'),
@@ -125,10 +85,8 @@ export async function initOptionsView(): Promise<void> {
   const hotkeyStatusEl = document.getElementById("opt-hotkey-status");
   const peekDurationInput = document.getElementById("opt-peek-duration") as HTMLInputElement | null;
   const peekDurationVal = document.getElementById("opt-peek-duration-val");
-  const peekHoveredBoardInput = document.getElementById(
-    "opt-peek-hovered-board",
-  ) as HTMLInputElement | null;
   const hoverPeekInput = document.getElementById("opt-hover-peek") as HTMLInputElement | null;
+  const hoverDelayRow = document.getElementById("opt-hover-delay-row");
   const hoverDelayInput = document.getElementById("opt-hover-delay") as HTMLInputElement | null;
   const hoverDelayVal = document.getElementById("opt-hover-delay-val");
   const guessEvalInput = document.getElementById("opt-guess-eval") as HTMLInputElement | null;
@@ -140,6 +98,7 @@ export async function initOptionsView(): Promise<void> {
   const rulesListEl = document.getElementById("kb-rules-list");
 
   const importForm = document.getElementById("kb-import-form") as HTMLFormElement | null;
+  const importSubmitBtn = document.getElementById("kb-import-submit") as HTMLButtonElement | null;
   const importCodeInput = document.getElementById("kb-import-code") as HTMLTextAreaElement | null;
   const importPlatformSelect = document.getElementById(
     "kb-import-platform",
@@ -151,6 +110,10 @@ export async function initOptionsView(): Promise<void> {
   const presetCountEl = document.getElementById("kb-preset-count");
   const presetsEmptyEl = document.getElementById("kb-presets-empty");
   const presetsListEl = document.getElementById("kb-presets-list");
+
+  const clearCacheBtn = document.getElementById("opt-clear-cache") as HTMLButtonElement | null;
+  const resetDefaultsBtn = document.getElementById("opt-reset-defaults") as HTMLButtonElement | null;
+  const maintStatusEl = document.getElementById("opt-maint-status");
 
   const githubLink = document.getElementById("opt-link-github") as HTMLAnchorElement | null;
   const issuesLink = document.getElementById("opt-link-issues") as HTMLAnchorElement | null;
@@ -167,8 +130,8 @@ export async function initOptionsView(): Promise<void> {
     !hotkeyStatusEl ||
     !peekDurationInput ||
     !peekDurationVal ||
-    !peekHoveredBoardInput ||
     !hoverPeekInput ||
+    !hoverDelayRow ||
     !hoverDelayInput ||
     !hoverDelayVal ||
     !guessEvalInput ||
@@ -178,13 +141,17 @@ export async function initOptionsView(): Promise<void> {
     !rulesEmptyEl ||
     !rulesListEl ||
     !importForm ||
+    !importSubmitBtn ||
     !importCodeInput ||
     !importPlatformSelect ||
     !importChannelInput ||
     !importStatusEl ||
     !presetCountEl ||
     !presetsEmptyEl ||
-    !presetsListEl
+    !presetsListEl ||
+    !clearCacheBtn ||
+    !resetDefaultsBtn ||
+    !maintStatusEl
   ) {
     return;
   }
@@ -198,6 +165,8 @@ export async function initOptionsView(): Promise<void> {
   let settings: UserSettings = await loadSettings();
   let saveBannerTimer: number | null = null;
   let recordingHotkey = false;
+  let pendingOverwriteKey: string | null = null;
+  let pendingOverwriteTimer: number | null = null;
 
   const flashSaved = (msg = "Saved"): void => {
     saveStatusEl.textContent = msg;
@@ -210,27 +179,49 @@ export async function initOptionsView(): Promise<void> {
     }, 1800);
   };
 
-  const setHotkeyMessage = (text: string, isError = false): void => {
+  const setHotkeyMessage = (text: string, tone: "ok" | "warn" | "error" = "ok"): void => {
     hotkeyStatusEl.textContent = text;
     hotkeyStatusEl.className = text
-      ? isError
-        ? "kb-inline-msg kb-inline-msg--error"
-        : "kb-inline-msg kb-inline-msg--ok"
+      ? `kb-inline-msg kb-inline-msg--${tone}`
       : "kb-inline-msg";
   };
 
-  const setImportMessage = (text: string, isError = false): void => {
+  const setImportMessage = (text: string, tone: "ok" | "warn" | "error" = "ok"): void => {
     importStatusEl.textContent = text;
     importStatusEl.className = text
-      ? isError
-        ? "kb-inline-msg kb-inline-msg--error"
-        : "kb-inline-msg kb-inline-msg--ok"
+      ? `kb-inline-msg kb-inline-msg--${tone}`
       : "kb-inline-msg";
+  };
+
+  const setMaintMessage = (text: string, tone: "ok" | "error" = "ok"): void => {
+    maintStatusEl.textContent = text;
+    maintStatusEl.className = text
+      ? `kb-inline-msg kb-inline-msg--${tone}`
+      : "kb-inline-msg";
+  };
+
+  const clearPendingOverwrite = (): void => {
+    pendingOverwriteKey = null;
+    if (pendingOverwriteTimer !== null) {
+      window.clearTimeout(pendingOverwriteTimer);
+      pendingOverwriteTimer = null;
+    }
+    importSubmitBtn.textContent = "Import Preset";
+    importSubmitBtn.className = "kb-btn kb-btn--primary";
   };
 
   const renderSettings = (current: UserSettings): void => {
     enabledInput.checked = current.enabled;
+
+    const isManualOnly = current.activationMode === "manual_only";
     autoDetectInput.checked = current.autoDetectEnabled;
+    autoDetectInput.disabled = isManualOnly;
+    autoDetectRow?.classList.toggle("kb-check-row--disabled", isManualOnly);
+    if (autoDetectDesc) {
+      autoDetectDesc.textContent = isManualOnly
+        ? "Disabled while Activation Mode is Manual Only (channels with an Always rule still auto-detect)"
+        : "Automatically find vertical eval bars and fade masks out during camera cuts (runs locally)";
+    }
 
     for (const r of modeRadios) {
       r.checked = r.value === current.activationMode;
@@ -248,9 +239,9 @@ export async function initOptionsView(): Promise<void> {
 
     peekDurationInput.value = String(current.peekDurationMs);
     peekDurationVal.textContent = formatDurationSeconds(current.peekDurationMs);
-    peekHoveredBoardInput.checked = current.peekHoveredBoardOnly;
 
     hoverPeekInput.checked = current.hoverPeekEnabled;
+    hoverDelayRow.hidden = !current.hoverPeekEnabled;
     hoverDelayInput.value = String(current.hoverPeekDelayMs);
     hoverDelayInput.disabled = !current.hoverPeekEnabled;
     hoverDelayVal.textContent = `${current.hoverPeekDelayMs} ms`;
@@ -411,7 +402,7 @@ export async function initOptionsView(): Promise<void> {
       copyBtn.addEventListener("click", async () => {
         try {
           const code = encodeShareCode(channelPresetToSharePayload(preset));
-          const ok = await copyText(code);
+          const ok = await copyTextToClipboard(code);
           copyBtn.textContent = ok ? "Copied" : "Copy failed";
           window.setTimeout(() => {
             copyBtn.textContent = "Copy Code";
@@ -421,19 +412,25 @@ export async function initOptionsView(): Promise<void> {
         }
       });
 
+      const presetLabel = preset.displayName ?? preset.channelId;
       const deleteBtn = document.createElement("button");
       deleteBtn.type = "button";
       deleteBtn.className = "kb-btn kb-btn--danger";
       deleteBtn.textContent = "Delete";
-      deleteBtn.setAttribute(
-        "aria-label",
-        `Delete preset for ${preset.displayName ?? preset.channelId}`,
-      );
-      deleteBtn.addEventListener("click", async () => {
-        deleteBtn.disabled = true;
-        await deleteChannelPreset(preset.platform, preset.channelId);
-        flashSaved("Preset deleted");
-        await renderPresets();
+      deleteBtn.setAttribute("aria-label", `Delete preset for ${presetLabel}`);
+      bindTwoClickConfirm(deleteBtn, {
+        defaultLabel: "Delete",
+        confirmLabel: "Confirm?",
+        defaultAriaLabel: `Delete preset for ${presetLabel}`,
+        confirmAriaLabel: `Click again to confirm deleting preset for ${presetLabel}`,
+        confirmClass: "kb-btn--confirm",
+        timeoutMs: 2000,
+        onConfirm: async () => {
+          deleteBtn.disabled = true;
+          const deleted = await deleteChannelPreset(preset.platform, preset.channelId);
+          flashSaved(deleted ? "Preset deleted" : "Sync storage busy");
+          await renderPresets();
+        },
       });
 
       actions.append(copyBtn, deleteBtn);
@@ -464,21 +461,29 @@ export async function initOptionsView(): Promise<void> {
     }
 
     if (event.ctrlKey || event.altKey || event.metaKey) {
-      setHotkeyMessage("Modifier combinations (Ctrl/Alt/Meta) are not allowed.", true);
+      setHotkeyMessage("Modifier combinations (Ctrl/Alt/Meta) are not allowed.", "error");
       return;
     }
 
     const normalized = normalizeRecordedPeekKey(event.key);
     if (!normalized) {
       setHotkeyMessage(
-        `Key "${event.key}" cannot be used as a peek hotkey. Pick a single printable key (e.g. E, Q, V).`,
-        true,
+        `Key "${event.key}" cannot be used as a peek hotkey. Pick a letter or symbol (digits 0-9 are reserved).`,
+        "error",
       );
       return;
     }
 
     stopRecordingHotkey();
-    setHotkeyMessage(`Peek hotkey set to "${normalized.toUpperCase()}".`);
+    const conflictNote = PLAYER_SHORTCUT_WARNINGS[normalized];
+    if (conflictNote) {
+      setHotkeyMessage(
+        `Peek hotkey set to "${normalized.toUpperCase()}". Warning: overlaps with ${conflictNote}.`,
+        "warn",
+      );
+    } else {
+      setHotkeyMessage(`Peek hotkey set to "${normalized.toUpperCase()}".`, "ok");
+    }
     void persistPatch({ peekKey: normalized });
   };
 
@@ -492,13 +497,13 @@ export async function initOptionsView(): Promise<void> {
     peekRecordBtn.textContent = "Cancel";
     peekKeyDisplay.textContent = "…";
     peekKeyDisplay.classList.add("kb-kbd-lg--recording");
-    setHotkeyMessage("Press any single printable key (Esc to cancel)…");
+    setHotkeyMessage("Press any single letter or symbol (Esc to cancel)…", "ok");
     window.addEventListener("keydown", handleRecordKeyDown, { capture: true });
   });
 
   peekResetBtn.addEventListener("click", () => {
     stopRecordingHotkey();
-    setHotkeyMessage('Peek hotkey reset to "E".');
+    setHotkeyMessage('Peek hotkey reset to "E".', "ok");
     void persistPatch({ peekKey: "e" });
   });
 
@@ -532,10 +537,6 @@ export async function initOptionsView(): Promise<void> {
     void persistPatch({ peekDurationMs: Number(peekDurationInput.value) });
   });
 
-  peekHoveredBoardInput.addEventListener("change", () => {
-    void persistPatch({ peekHoveredBoardOnly: peekHoveredBoardInput.checked });
-  });
-
   hoverPeekInput.addEventListener("change", () => {
     void persistPatch({ hoverPeekEnabled: hoverPeekInput.checked });
   });
@@ -559,14 +560,58 @@ export async function initOptionsView(): Promise<void> {
     void persistPatch({ hideYoutubeProgressBar: ytProgressInput.checked });
   });
 
-  // Clear invalid state when user edits import input
-  importCodeInput.addEventListener("input", () => {
+  // Maintenance controls with 2-second inline "Confirm?" second-click guards
+  bindTwoClickConfirm(clearCacheBtn, {
+    defaultLabel: "Clear Cached Detections",
+    confirmLabel: "Confirm?",
+    defaultAriaLabel: "Clear cached auto-detections",
+    confirmAriaLabel: "Click again to confirm clearing all cached auto-detections",
+    confirmClass: "kb-btn--confirm",
+    timeoutMs: 2000,
+    onConfirm: async () => {
+      const removed = await clearAllCachedChannelRois();
+      setMaintMessage(
+        removed > 0
+          ? `Cleared ${removed} cached channel ${removed === 1 ? "detection" : "detections"}.`
+          : "No cached detections to clear.",
+        "ok",
+      );
+      flashSaved("Cache cleared");
+    },
+  });
+
+  bindTwoClickConfirm(resetDefaultsBtn, {
+    defaultLabel: "Reset Settings to Defaults",
+    confirmLabel: "Confirm?",
+    defaultAriaLabel: "Reset settings to defaults",
+    confirmAriaLabel: "Click again to confirm resetting settings to defaults",
+    confirmClass: "kb-btn--confirm",
+    timeoutMs: 2000,
+    onConfirm: async () => {
+      stopRecordingHotkey();
+      settings = await resetSettingsToDefaults();
+      renderSettings(settings);
+      setHotkeyMessage("");
+      setMaintMessage("Settings and channel rules reset to defaults. Saved presets were kept.", "ok");
+      flashSaved("Settings reset");
+    },
+  });
+
+  // Clear invalid state and pending overwrite guard when user edits import inputs
+  const handleImportInputChange = (): void => {
+    clearPendingOverwrite();
     importCodeInput.removeAttribute("aria-invalid");
     importChannelInput.removeAttribute("aria-invalid");
-    if (importStatusEl.classList.contains("kb-inline-msg--error")) {
+    if (
+      importStatusEl.classList.contains("kb-inline-msg--error") ||
+      importStatusEl.classList.contains("kb-inline-msg--warn")
+    ) {
       setImportMessage("");
     }
-  });
+  };
+  importCodeInput.addEventListener("input", handleImportInputChange);
+  importPlatformSelect.addEventListener("change", handleImportInputChange);
+  importChannelInput.addEventListener("input", handleImportInputChange);
 
   // Share Code import form
   importForm.addEventListener("submit", async (event) => {
@@ -575,8 +620,9 @@ export async function initOptionsView(): Promise<void> {
     const decoded = decodeShareCode(rawCode);
 
     if (!decoded.ok) {
+      clearPendingOverwrite();
       importCodeInput.setAttribute("aria-invalid", "true");
-      setImportMessage(decoded.error, true);
+      setImportMessage(decoded.error, "error");
       importCodeInput.focus();
       return;
     }
@@ -590,31 +636,56 @@ export async function initOptionsView(): Promise<void> {
     });
 
     if (!preset) {
+      clearPendingOverwrite();
       importChannelInput.setAttribute("aria-invalid", "true");
       setImportMessage(
         "Share Code has no target channel. Enter a YouTube @handle or Twitch login above.",
-        true,
+        "error",
       );
       importChannelInput.focus();
       return;
     }
 
-    try {
-      await saveChannelPreset(preset);
-      importCodeInput.value = "";
-      importChannelInput.value = "";
-      importPlatformSelect.value = "";
-      importCodeInput.removeAttribute("aria-invalid");
-      importChannelInput.removeAttribute("aria-invalid");
+    const overwriteKey = `${preset.platform}:${preset.channelId}:${rawCode.trim()}`;
+    const existing = await loadChannelPreset(preset.platform, preset.channelId);
+    if (existing && pendingOverwriteKey !== overwriteKey) {
+      pendingOverwriteKey = overwriteKey;
+      importSubmitBtn.textContent = "Overwrite Preset?";
+      importSubmitBtn.className = "kb-btn kb-btn--warn";
       setImportMessage(
-        `Imported preset for ${preset.platform === "twitch" ? "Twitch" : "YouTube"} (${preset.channelId}).`,
+        `A preset already exists for ${preset.channelId}. Click "Overwrite Preset?" to replace it.`,
+        "warn",
       );
-      flashSaved("Preset imported");
-      await renderPresets();
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : "Failed to save preset.";
-      setImportMessage(msg, true);
+      if (pendingOverwriteTimer !== null) {
+        window.clearTimeout(pendingOverwriteTimer);
+      }
+      pendingOverwriteTimer = window.setTimeout(() => {
+        clearPendingOverwrite();
+      }, 6000);
+      return;
     }
+
+    clearPendingOverwrite();
+    const saved = await saveChannelPreset(preset);
+    if (!saved) {
+      setImportMessage(
+        "Sync storage full or busy. Delete unused presets and try importing again.",
+        "error",
+      );
+      return;
+    }
+
+    importCodeInput.value = "";
+    importChannelInput.value = "";
+    importPlatformSelect.value = "";
+    importCodeInput.removeAttribute("aria-invalid");
+    importChannelInput.removeAttribute("aria-invalid");
+    setImportMessage(
+      `Imported preset for ${saved.platform === "twitch" ? "Twitch" : "YouTube"} (${saved.channelId}).`,
+      "ok",
+    );
+    flashSaved("Preset imported");
+    await renderPresets();
   });
 
   // Live sync when popup or another tab modifies settings/presets

@@ -227,4 +227,43 @@ describe("verifyEvalRoi", () => {
     const outside = analyzeSceneChangeOutsideRects(sigA, sigPop, [gt]);
     expect(outside.changedCells).toBeGreaterThanOrEqual(4);
   });
+
+  it("trims a merged same-color header cap in verifyEvalRoi instead of falsely rejecting the ROI", () => {
+    const frame = createFrame(480, 270, [20, 20, 24]);
+    // Dark 18 px header bar spanning the eval bar + mini board top (same color as bar's dark top)
+    fillRect(frame, 368, 148, 86, 18, [62, 60, 58]);
+    fillRect(frame, 376, 154, 28, 6, [235, 235, 235]); // "LIVE" label inside header
+    drawChessboard(frame, {
+      x: 374,
+      y: 166,
+      size: 80,
+      lightSquare: [236, 236, 214],
+      darkSquare: [115, 149, 82],
+      withPieces: true,
+    });
+    const gtMini = drawEvalBar(frame, {
+      x: 368,
+      y: 166,
+      width: 5,
+      height: 80,
+      topColor: [62, 60, 58],
+      bottomColor: [255, 255, 255],
+      splitFrac: 0.5,
+    });
+
+    // Overshoot ROI starting 18 px into the merged same-color header above the eval bar.
+    const mergedRoi = {
+      x: 368 / 480,
+      y: 148 / 270,
+      w: 5 / 480,
+      h: (246 - 148) / 270,
+    };
+    const res = verifyEvalRoi(frame, mergedRoi, "right");
+    expect(res.present).toBe(true);
+    expect(res.boardSide).toBe("right");
+    expect(res.refinedRect).toBeDefined();
+    // Trimmed top should lock near the actual eval bar top (y=166) rather than y=148.
+    expect(res.refinedRect!.y).toBeGreaterThanOrEqual(gtMini.y - 0.015);
+    expect(computeRectIou(res.refinedRect!, gtMini)).toBeGreaterThanOrEqual(0.75);
+  });
 });

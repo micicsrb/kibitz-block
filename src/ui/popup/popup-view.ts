@@ -8,9 +8,7 @@
 import { EXTERNAL_LINKS } from "../../config/links.js";
 import type {
   ChannelRule,
-  MaskFillStyle,
   MaskRole,
-  SolidColorVariant,
   UserSettings,
 } from "../../core/types.js";
 import { getExtApi } from "../../platforms/webext/api.js";
@@ -21,33 +19,17 @@ import {
   sendMessageToActiveTab,
 } from "../../platforms/webext/messaging.js";
 import { loadSettings, saveSettings } from "../../platforms/webext/storage.js";
+import {
+  bindTwoClickConfirm,
+  copyTextToClipboard,
+  type FillChoice,
+  fromFillChoice,
+  roleDisplayName,
+  toFillChoice,
+  toUiRoleValue,
+} from "../shared/ui-helpers.js";
 
-type FillChoice = "auto" | "slate" | "black" | "blur";
 type StatusDotTone = "active" | "paused" | "disabled";
-
-function toFillChoice(style: MaskFillStyle, solidVariant: SolidColorVariant): FillChoice {
-  if (style === "blur") return "blur";
-  if (style === "solid") return solidVariant === "black" ? "black" : "slate";
-  return "auto";
-}
-
-function fromFillChoice(choice: FillChoice): {
-  style: MaskFillStyle;
-  solidVariant?: SolidColorVariant;
-} {
-  if (choice === "blur") return { style: "blur" };
-  if (choice === "black") return { style: "solid", solidVariant: "black" };
-  if (choice === "slate") return { style: "solid", solidVariant: "slate" };
-  return { style: "sampled" };
-}
-
-function roleDisplayName(role: MaskRole): string {
-  return role === "eval" ? "Eval" : "Other";
-}
-
-function toUiRoleValue(role: MaskRole): "eval" | "lines" {
-  return role === "eval" ? "eval" : "lines";
-}
 
 function openExtensionOptions(): void {
   const ext = getExtApi();
@@ -59,32 +41,6 @@ function openExtensionOptions(): void {
   const url = ext.runtime.getURL("options/options.html");
   window.open(url, "_blank", "noopener,noreferrer");
   window.close();
-}
-
-async function copyToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fall back to execCommand below.
-  }
-
-  try {
-    const textarea = document.createElement("textarea");
-    textarea.value = text;
-    textarea.setAttribute("readonly", "");
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    document.body.appendChild(textarea);
-    textarea.select();
-    const ok = document.execCommand("copy");
-    textarea.remove();
-    return ok;
-  } catch {
-    return false;
-  }
 }
 
 function createRedrawIconSvg(): SVGSVGElement {
@@ -167,6 +123,7 @@ export async function initPopupView(): Promise<void> {
   const autoDetectCheckbox = document.getElementById(
     "kb-toggle-autodetect",
   ) as HTMLInputElement | null;
+  const guessRow = document.getElementById("kb-guess-row");
   const guessCheckbox = document.getElementById("kb-toggle-guess") as HTMLInputElement | null;
   const streamerCheckbox = document.getElementById("kb-toggle-streamer") as HTMLInputElement | null;
   const ytProgressRow = document.getElementById("kb-yt-progress-row");
@@ -220,7 +177,16 @@ export async function initPopupView(): Promise<void> {
   let currentStatus: PageStatus | null = null;
   let currentSettings: UserSettings = await loadSettings();
   let copyTimer: number | null = null;
+  let scanRefreshTimer: number | null = null;
+  let scanRefreshAttempts = 0;
   let lastHighlightedMaskId: string | null = null;
+
+  const clearScanRefreshTimer = (): void => {
+    if (scanRefreshTimer !== null) {
+      window.clearTimeout(scanRefreshTimer);
+      scanRefreshTimer = null;
+    }
+  };
 
   const setStatusDot = (tone: StatusDotTone, label: string): void => {
     statusDotEl.className = `kb-status-dot kb-status-dot--${tone}`;
@@ -248,6 +214,7 @@ export async function initPopupView(): Promise<void> {
     }
   });
   window.addEventListener("pagehide", () => {
+    clearScanRefreshTimer();
     setHoveredMaskHighlight(null);
   });
   window.addEventListener("blur", () => {
@@ -260,22 +227,42 @@ export async function initPopupView(): Promise<void> {
     settings: UserSettings,
     showYtProgress: boolean,
     canvasDegraded = false,
+    channelRule: ChannelRule | null = null,
   ): void => {
+    const autoDetectBlocked =
+      canvasDegraded || (settings.activationMode === "manual_only" && channelRule !== "allow");
     autoDetectCheckbox.checked = settings.autoDetectEnabled;
+    autoDetectCheckbox.disabled = autoDetectBlocked;
     const autoTooltip = canvasDegraded
       ? "Auto-Detect paused: privacy shields blocked pixel readback"
-      : settings.activationMode === "manual_only"
-        ? "Auto-Detect off in Manual Only mode (enable in Options or set channel to Always)"
+      : settings.activationMode === "manual_only" && channelRule !== "allow"
+        ? "Auto-Detect disabled in Manual Only mode (change mode in Options or set channel Rule to Always)"
         : "Automatically detect vertical eval bars locally";
     if (autoDetectRow) {
       autoDetectRow.title = autoTooltip;
+      autoDetectRow.classList.toggle("kb-toggle-cell--disabled", autoDetectBlocked);
     }
     autoDetectCheckbox.setAttribute("aria-label", autoTooltip);
+
+    const guessBlocked = settings.streamerMode;
     guessCheckbox.checked = settings.guessEvalEnabled;
+    guessCheckbox.disabled = guessBlocked;
+    const guessTooltip = guessBlocked
+      ? "Guess the Eval is paused while Streamer Mode is active"
+      : "Show 5-step Guess-the-Eval picker before revealing eval bars";
+    if (guessRow) {
+      guessRow.title = guessTooltip;
+      guessRow.classList.toggle("kb-toggle-cell--disabled", guessBlocked);
+    }
+    guessCheckbox.setAttribute("aria-label", guessTooltip);
+
     streamerCheckbox.checked = settings.streamerMode;
     ytProgressCheckbox.checked = settings.hideYoutubeProgressBar;
     ytProgressRow.hidden = !showYtProgress;
     peekKeyKbd.textContent = settings.peekKey.toUpperCase();
+    if (currentStatus) {
+      peekHintEl.hidden = settings.streamerMode;
+    }
   };
 
   const createMaskRow = (mask: MaskSummary, index: number, canRedraw: boolean): HTMLLIElement => {
@@ -351,8 +338,11 @@ export async function initPopupView(): Promise<void> {
       }
     };
 
+    let activeRole: MaskRole = mask.role;
+
     roleSelect.addEventListener("change", () => {
       const nextRole = roleSelect.value as MaskRole;
+      activeRole = nextRole;
       const currentFill = styleSelect.value as FillChoice;
       const nextFill: FillChoice =
         nextRole === "eval" && currentFill === "blur" ? "auto" : currentFill;
@@ -364,9 +354,9 @@ export async function initPopupView(): Promise<void> {
     });
 
     styleSelect.addEventListener("change", () => {
-      const nextRole = roleSelect.value as MaskRole;
+      // Preserve legacy role: "custom" when only changing fill style.
       const nextFill = styleSelect.value as FillChoice;
-      void sendMaskUpdate(nextRole, nextFill);
+      void sendMaskUpdate(activeRole, nextFill);
     });
 
     let scopeNode: HTMLElement;
@@ -382,7 +372,7 @@ export async function initPopupView(): Promise<void> {
     } else {
       const scopeEl = document.createElement("span");
       scopeEl.className = "kb-mask-scope";
-      scopeEl.textContent = mask.scope === "session" ? "This video" : "Channel";
+      scopeEl.textContent = mask.scope === "session" ? "Video" : "Channel";
       scopeNode = scopeEl;
     }
 
@@ -432,7 +422,7 @@ export async function initPopupView(): Promise<void> {
     redrawBtn.addEventListener("click", async () => {
       if (!canRedraw) return;
       setHoveredMaskHighlight(null);
-      const chosenRole = roleSelect.value as MaskRole;
+      const chosenRole = activeRole;
       const chosenFill = styleSelect.value as FillChoice;
       const { style, solidVariant } = fromFillChoice(
         chosenRole === "eval" && chosenFill === "blur" ? "auto" : chosenFill,
@@ -462,21 +452,42 @@ export async function initPopupView(): Promise<void> {
     delBtn.title = "Delete mask";
     delBtn.setAttribute("aria-label", `Delete ${roleDisplayName(mask.role)} mask ${index + 1}`);
     delBtn.addEventListener("click", async () => {
+      if (mask.scope === "auto") return;
       delBtn.disabled = true;
       setHoveredMaskHighlight(null);
-      await sendMessageToActiveTab({
+      const res = await sendMessageToActiveTab<ContentResponse>({
         type: "KB_DELETE_MASK",
         maskId: mask.id,
         scope: mask.scope,
       });
-      await refreshStatus();
+      if (res && res.ok && "status" in res) {
+        renderStatus(res.status);
+      } else {
+        await refreshStatus();
+      }
     });
 
     li.append(roleSelect, styleSelect, scopeNode, eyeBtn, redrawBtn, delBtn);
     return li;
   };
 
+  const clearConfirm = bindTwoClickConfirm(clearMasksBtn, {
+    defaultLabel: "Clear",
+    confirmLabel: "Confirm?",
+    defaultAriaLabel: "Clear all active masks",
+    confirmAriaLabel: "Click again to confirm clearing all active masks",
+    confirmClass: "kb-btn--confirm-danger",
+    timeoutMs: 2000,
+    onConfirm: async () => {
+      clearMasksBtn.disabled = true;
+      setHoveredMaskHighlight(null);
+      await sendMessageToActiveTab({ type: "KB_CLEAR_CHANNEL_MASKS" });
+      await refreshStatus();
+    },
+  });
+
   const renderMaskList = (status: PageStatus, showList: boolean): void => {
+    clearConfirm.reset();
     maskListEl.textContent = "";
     const hasMasks = showList && status.masks.length > 0;
     maskListEl.hidden = !hasMasks;
@@ -512,10 +523,32 @@ export async function initPopupView(): Promise<void> {
     }
   };
 
+  const scheduleFollowUpScanRefresh = (status: PageStatus): void => {
+    const shouldPoll =
+      status.state === "ready" &&
+      status.autoDetectActive &&
+      status.maskCount === 0 &&
+      status.suppressedAutoCount === 0 &&
+      (status.autoDetectPhase === "candidate" || status.autoDetectPhase === "searching");
+
+    if (!shouldPoll || scanRefreshAttempts >= 5) {
+      clearScanRefreshTimer();
+      return;
+    }
+
+    if (scanRefreshTimer !== null) return;
+    scanRefreshTimer = window.setTimeout(() => {
+      scanRefreshTimer = null;
+      scanRefreshAttempts += 1;
+      void refreshStatus();
+    }, 750);
+  };
+
   const renderStatus = (status: PageStatus | null): void => {
     currentStatus = status;
 
     if (!status) {
+      clearScanRefreshTimer();
       setStatusDot("disabled", "Standby");
       unsupportedCard.hidden = false;
       statusCard.hidden = true;
@@ -530,7 +563,7 @@ export async function initPopupView(): Promise<void> {
     statusCard.hidden = false;
     masksSection.hidden = false;
     togglesSection.hidden = false;
-    peekHintEl.hidden = false;
+    peekHintEl.hidden = status.settings.streamerMode;
 
     currentSettings = status.settings;
     syncChannelRuleControl(status);
@@ -539,14 +572,22 @@ export async function initPopupView(): Promise<void> {
       status.settings,
       status.platform === "youtube" && !status.isEmbed,
       canvasDegraded,
+      status.channelRule,
     );
-    warningEl.hidden = !canvasDegraded;
+
     if (status.canvasReadback === "randomized") {
       warningEl.textContent =
         "Privacy shields blocked pixel readback. Auto-detect paused; using manual Slate masks.";
+      warningEl.hidden = false;
     } else if (status.canvasReadback === "tainted") {
       warningEl.textContent =
         "Protected stream blocked pixel readback. Auto-detect paused; using manual Slate masks.";
+      warningEl.hidden = false;
+    } else if (status.storageNotice) {
+      warningEl.textContent = status.storageNotice;
+      warningEl.hidden = false;
+    } else {
+      warningEl.hidden = true;
     }
 
     platformTagEl.hidden = false;
@@ -560,9 +601,10 @@ export async function initPopupView(): Promise<void> {
     platformTagEl.className = status.platform === "twitch" ? "kb-tag kb-tag--twitch" : "kb-tag";
 
     if (status.state === "excluded_shorts") {
+      clearScanRefreshTimer();
       setStatusDot("disabled", "Disabled on YouTube Shorts");
       channelEl.textContent = "YouTube Shorts";
-      summaryEl.textContent = "Disabled on /shorts/*.";
+      summaryEl.textContent = "Masks are disabled on Shorts.";
       toggleActiveBtn.hidden = true;
       newMaskBtn.disabled = true;
       newMaskBtn.textContent = "+ Add Mask";
@@ -571,6 +613,7 @@ export async function initPopupView(): Promise<void> {
     }
 
     if (status.state === "no_video") {
+      clearScanRefreshTimer();
       setStatusDot("disabled", "Standby");
       channelEl.textContent = status.platform === "twitch" ? "No live player" : "No video player";
       summaryEl.textContent = "Open a video or stream to add masks.";
@@ -582,6 +625,7 @@ export async function initPopupView(): Promise<void> {
     }
 
     if (status.state === "pip_paused") {
+      clearScanRefreshTimer();
       setStatusDot("paused", "Paused in Picture-in-Picture");
       channelEl.textContent = status.channelId ?? "Picture-in-Picture";
       summaryEl.textContent = "Masks pause during Picture-in-Picture.";
@@ -604,9 +648,13 @@ export async function initPopupView(): Promise<void> {
     }
 
     if (status.state === "dormant_non_chess") {
+      clearScanRefreshTimer();
       if (status.activationReason === "channel_rule_block") {
         setStatusDot("disabled", "Ignored channel");
         summaryEl.textContent = "Ignored channel · Click Wake for this session";
+      } else if (status.activationReason === "manual_only_dormant") {
+        setStatusDot("disabled", "Manual Only");
+        summaryEl.textContent = "Manual Only · Click + Add Mask";
       } else {
         setStatusDot("paused", "Dormant");
         summaryEl.textContent = status.isEmbed
@@ -623,6 +671,7 @@ export async function initPopupView(): Promise<void> {
     }
 
     if (status.state === "paused") {
+      clearScanRefreshTimer();
       setStatusDot(
         status.settings.enabled ? "paused" : "disabled",
         status.settings.enabled ? "Paused" : "Disabled",
@@ -648,18 +697,22 @@ export async function initPopupView(): Promise<void> {
     toggleActiveBtn.setAttribute("aria-label", "Pause KibitzBlock on this channel");
 
     const modeHint =
-      status.activationReason === "channel_rule_allow"
-        ? "Always (Channel)"
-        : status.twitchCategory && status.twitchCategory.toLowerCase() === "chess"
-          ? "Twitch Chess"
-          : status.activationMode === "always_on"
-            ? "Always On"
-            : status.activationMode === "manual_only"
-              ? "Manual Only"
-              : "Smart Auto";
+      status.tabOverride === "active" && status.channelRule === "block"
+        ? "Session wake"
+        : status.activationReason === "channel_rule_allow"
+          ? "Always (Channel)"
+          : status.twitchCategory && status.twitchCategory.toLowerCase() === "chess"
+            ? "Twitch Chess"
+            : status.activationMode === "always_on"
+              ? "Always On"
+              : status.activationMode === "manual_only"
+                ? "Manual Only"
+                : "Smart Auto";
 
     if (totalMasks === 0) {
-      if (status.autoDetectActive) {
+      if (status.suppressedAutoCount > 0) {
+        summaryEl.textContent = `Cleared for this video · ${modeHint}`;
+      } else if (status.autoDetectActive) {
         summaryEl.textContent =
           status.autoDetectPhase === "hidden"
             ? `Camera cut · ${modeHint}`
@@ -679,6 +732,7 @@ export async function initPopupView(): Promise<void> {
     );
 
     renderMaskList(status, true);
+    scheduleFollowUpScanRefresh(status);
   };
 
   const refreshStatus = async (): Promise<void> => {
@@ -692,10 +746,15 @@ export async function initPopupView(): Promise<void> {
 
   toggleActiveBtn.addEventListener("click", async () => {
     toggleActiveBtn.disabled = true;
+    scanRefreshAttempts = 0;
     setHoveredMaskHighlight(null);
-    await sendMessageToActiveTab({ type: "KB_TOGGLE_TAB_ACTIVE" });
+    const res = await sendMessageToActiveTab<ContentResponse>({ type: "KB_TOGGLE_TAB_ACTIVE" });
     toggleActiveBtn.disabled = false;
-    await refreshStatus();
+    if (res && res.ok && "status" in res) {
+      renderStatus(res.status);
+    } else {
+      await refreshStatus();
+    }
   });
 
   newMaskBtn.addEventListener("click", async () => {
@@ -717,16 +776,9 @@ export async function initPopupView(): Promise<void> {
     }
   });
 
-  clearMasksBtn.addEventListener("click", async () => {
-    clearMasksBtn.disabled = true;
-    setHoveredMaskHighlight(null);
-    await sendMessageToActiveTab({ type: "KB_CLEAR_CHANNEL_MASKS" });
-    await refreshStatus();
-  });
-
   copyShareBtn.addEventListener("click", async () => {
     if (!currentStatus?.shareCode) return;
-    const copied = await copyToClipboard(currentStatus.shareCode);
+    const copied = await copyTextToClipboard(currentStatus.shareCode);
     copyFeedbackEl.textContent = copied ? "Copied" : "Copy failed";
     if (copyTimer !== null) {
       window.clearTimeout(copyTimer);
@@ -740,6 +792,7 @@ export async function initPopupView(): Promise<void> {
   for (const radio of channelRuleRadios) {
     radio.addEventListener("change", async () => {
       if (!radio.checked || !currentStatus) return;
+      scanRefreshAttempts = 0;
       setHoveredMaskHighlight(null);
       const rule: ChannelRule | null =
         radio.value === "allow" ? "allow" : radio.value === "block" ? "block" : null;
@@ -756,10 +809,18 @@ export async function initPopupView(): Promise<void> {
   }
 
   const updateQuickToggle = async (patch: Partial<UserSettings>): Promise<void> => {
+    scanRefreshAttempts = 0;
     currentSettings = await saveSettings(patch);
     if (currentStatus) {
-      await sendMessageToActiveTab({ type: "KB_UPDATE_SETTINGS", patch });
-      await refreshStatus();
+      const res = await sendMessageToActiveTab<ContentResponse>({
+        type: "KB_UPDATE_SETTINGS",
+        patch,
+      });
+      if (res && res.ok && "status" in res) {
+        renderStatus(res.status);
+      } else {
+        await refreshStatus();
+      }
     } else {
       syncTogglesFromSettings(currentSettings, false);
     }

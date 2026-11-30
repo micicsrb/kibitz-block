@@ -5,10 +5,10 @@
 
 :root {
   color-scheme: only dark;
-  --kb-bg: #12161f;
-  --kb-surface: #191f2b;
-  --kb-surface-hover: #232b3b;
-  --kb-track: #0d1118;
+  --kb-bg: #0f131b;
+  --kb-surface: #171d29;
+  --kb-surface-hover: #1f2737;
+  --kb-track: #0b0e15;
   --kb-seg-active: #2c3547;
   --kb-border: rgba(148, 163, 184, 0.14);
   --kb-border-subtle: rgba(148, 163, 184, 0.1);
@@ -34,7 +34,7 @@
 
 body {
   margin: 0;
-  width: 348px;
+  width: 360px;
   max-height: 580px;
   overflow: hidden;
   background: var(--kb-bg);
@@ -94,6 +94,13 @@ body {
   font-size: 13px;
   font-weight: 600;
   color: var(--kb-text);
+}
+
+.kb-unsupported-hint {
+  margin: -4px 0 2px;
+  font-size: 11px;
+  line-height: 1.38;
+  color: var(--kb-muted);
 }
 
 .kb-brand {
@@ -268,7 +275,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 23px;
+  min-height: 24px;
   padding: 2px 6px;
   border-radius: 5px;
   color: var(--kb-muted);
@@ -413,7 +420,8 @@ body {
   padding: 6px 9px;
 }
 
-.kb-btn--ghost-danger:not(:disabled):hover {
+.kb-btn--ghost-danger:not(:disabled):hover,
+.kb-btn--confirm-danger {
   background: var(--kb-danger-bg);
   border-color: var(--kb-danger-border);
   color: var(--kb-danger-text);
@@ -612,6 +620,15 @@ body {
 
 .kb-toggle-cell[hidden] {
   display: none;
+}
+
+.kb-toggle-cell--disabled {
+  opacity: 0.46;
+  cursor: not-allowed;
+}
+
+.kb-toggle-cell--disabled .kb-checkbox {
+  cursor: not-allowed;
 }
 
 .kb-toggle-cell span {

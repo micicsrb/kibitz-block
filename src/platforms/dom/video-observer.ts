@@ -14,12 +14,29 @@ export interface VideoObserverCallbacks {
   onPlaybackStateChange?: (playing: boolean, video: HTMLVideoElement) => void;
   onPipChange: (inPip: boolean) => void;
   onContainerReparentNeeded: (video: HTMLVideoElement) => void;
+  onDetached?: () => void;
+  onVideoSwapCandidate?: () => void;
+}
+
+function addedNodesContainVideo(mutations: readonly MutationRecord[]): boolean {
+  for (const m of mutations) {
+    for (const node of m.addedNodes) {
+      if (node instanceof HTMLVideoElement) {
+        return true;
+      }
+      if (node instanceof Element && node.querySelector("video") !== null) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export class VideoObserver {
   private video: HTMLVideoElement | null = null;
   private container: HTMLElement | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private mutationObserver: MutationObserver | null = null;
   private rafId: number | null = null;
   private lastContentRect: PixelRect | null = null;
   private inPip = false;
@@ -30,10 +47,18 @@ export class VideoObserver {
   }
 
   getVideo(): HTMLVideoElement | null {
+    if (this.video && (!this.video.isConnected || !this.container?.isConnected)) {
+      this.handleDisconnected();
+      return null;
+    }
     return this.video;
   }
 
   getContainer(): HTMLElement | null {
+    if (this.container && (!this.container.isConnected || !this.video?.isConnected)) {
+      this.handleDisconnected();
+      return null;
+    }
     return this.container;
   }
 
@@ -46,7 +71,16 @@ export class VideoObserver {
   }
 
   attach(video: HTMLVideoElement, container: HTMLElement): void {
-    if (this.video === video && this.container === container) {
+    if (!video.isConnected || !container.isConnected) {
+      return;
+    }
+
+    if (
+      this.video === video &&
+      this.container === container &&
+      this.video.isConnected &&
+      this.container.isConnected
+    ) {
       this.scheduleGeometryUpdate();
       return;
     }
@@ -58,12 +92,18 @@ export class VideoObserver {
     this.inPip = document.pictureInPictureElement === video;
 
     this.resizeObserver = new ResizeObserver(() => {
+      if (!this.video?.isConnected || !this.container?.isConnected) {
+        this.handleDisconnected();
+        return;
+      }
       this.scheduleGeometryUpdate();
     });
     this.resizeObserver.observe(video);
     if (container !== video) {
       this.resizeObserver.observe(container);
     }
+
+    this.observeContainerMutations(container);
 
     video.addEventListener("loadedmetadata", this.handleVideoReady);
     video.addEventListener("loadeddata", this.handleVideoReady);
@@ -92,7 +132,11 @@ export class VideoObserver {
   }
 
   updateContainer(container: HTMLElement): void {
-    if (!this.video || this.container === container) return;
+    if (!this.video || !this.video.isConnected || !container.isConnected) {
+      this.handleDisconnected();
+      return;
+    }
+    if (this.container === container) return;
     if (this.resizeObserver && this.container && this.container !== this.video) {
       this.resizeObserver.unobserve(this.container);
     }
@@ -100,6 +144,7 @@ export class VideoObserver {
     if (this.resizeObserver && container !== this.video) {
       this.resizeObserver.observe(container);
     }
+    this.observeContainerMutations(container);
     this.scheduleGeometryUpdate();
   }
 
@@ -114,6 +159,11 @@ export class VideoObserver {
   recomputeGeometry(): PixelRect | null {
     if (!this.video || !this.container) {
       this.lastContentRect = null;
+      return null;
+    }
+
+    if (!this.video.isConnected || !this.container.isConnected) {
+      this.handleDisconnected();
       return null;
     }
 
@@ -152,6 +202,11 @@ export class VideoObserver {
       this.resizeObserver = null;
     }
 
+    if (this.mutationObserver) {
+      this.mutationObserver.disconnect();
+      this.mutationObserver = null;
+    }
+
     if (this.video) {
       this.video.removeEventListener("loadedmetadata", this.handleVideoReady);
       this.video.removeEventListener("loadeddata", this.handleVideoReady);
@@ -173,6 +228,36 @@ export class VideoObserver {
     this.container = null;
     this.lastContentRect = null;
     this.inPip = false;
+  }
+
+  private observeContainerMutations(container: HTMLElement): void {
+    if (this.mutationObserver) {
+      this.mutationObserver.disconnect();
+      this.mutationObserver = null;
+    }
+    if (typeof MutationObserver === "undefined") return;
+
+    this.mutationObserver = new MutationObserver((mutations) => {
+      if (!this.video?.isConnected || !this.container?.isConnected) {
+        this.handleDisconnected();
+        return;
+      }
+      if (addedNodesContainVideo(mutations)) {
+        this.callbacks.onVideoSwapCandidate?.();
+      }
+    });
+
+    this.mutationObserver.observe(container, { childList: true, subtree: true });
+    const parent = container.parentElement;
+    if (parent && parent !== document.body && parent !== document.documentElement) {
+      this.mutationObserver.observe(parent, { childList: true });
+    }
+  }
+
+  private handleDisconnected(): void {
+    if (!this.video && !this.container) return;
+    this.detach();
+    this.callbacks.onDetached?.();
   }
 
   private handleVideoReady = (): void => {

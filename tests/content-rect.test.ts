@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  computeBoundedFrameSize,
   computeRenderedContentRect,
   normalizeRect,
   projectCssBoxToNormalizedRect,
@@ -135,5 +136,14 @@ describe("content-rect math", () => {
     expect(r!.x + r!.w).toBeLessThanOrEqual(1);
     expect(r!.y + r!.h).toBeLessThanOrEqual(1);
     expect(Object.is(round4(-0.00001), -0)).toBe(false);
+  });
+
+  it("bounds CV capture dimensions by long/short edge so portrait 9:16 analyzes at 270x480", () => {
+    expect(computeBoundedFrameSize(1920, 1080, 480, 270)).toEqual({ width: 480, height: 270 });
+    expect(computeBoundedFrameSize(1080, 1920, 480, 270)).toEqual({ width: 270, height: 480 });
+    expect(computeBoundedFrameSize(1440, 1080, 480, 270)).toEqual({ width: 360, height: 270 });
+    expect(computeBoundedFrameSize(320, 180, 480, 270)).toEqual({ width: 320, height: 180 });
+    expect(computeBoundedFrameSize(0, 1080, 480, 270)).toBeNull();
+    expect(computeBoundedFrameSize(1920, Number.NaN, 480, 270)).toBeNull();
   });
 });

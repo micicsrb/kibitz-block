@@ -50,6 +50,7 @@ export type ActivationReason =
   | "channel_rule_block"
   | "always_on"
   | "manual_only"
+  | "manual_only_dormant"
   | "smart_auto_matched"
   | "smart_auto_dormant";
 
@@ -344,10 +345,18 @@ export function evaluateActivation(input: {
   }
 
   if (input.settings.activationMode === "manual_only") {
+    if (input.hasActiveMasks) {
+      return {
+        active: true,
+        dormant: false,
+        reason: "manual_only",
+        match,
+      };
+    }
     return {
-      active: true,
-      dormant: false,
-      reason: "manual_only",
+      active: false,
+      dormant: true,
+      reason: "manual_only_dormant",
       match,
     };
   }
