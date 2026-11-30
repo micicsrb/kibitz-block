@@ -10,11 +10,14 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "node scripts/build.mjs",
-    "icons": "node scripts/generate-icons.mjs"
+    "icons": "node scripts/generate-icons.mjs",
+    "label-fixtures": "node scripts/label-fixtures.mjs",
+    "cv:bench": "node scripts/cv-bench.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
     "esbuild": "^0.25.4",
+    "pngjs": "^7.0.0",
     "typescript": "^5.8.3",
     "vitest": "^3.1.4"
   }

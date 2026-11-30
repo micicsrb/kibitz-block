@@ -48,7 +48,7 @@ const FORBIDDEN_GLOBALS = new Set([
   "eval",
 ]);
 
-const FORBIDDEN_SPECIFIER_RE = /(?:^|\/)(?:platforms|ui|entry|config)(?:\/|$)/;
+const FORBIDDEN_SPECIFIER_RE = /^(?:node:|fs$|path$|http$|https$|os$|child_process$|url$|crypto$)|(?:^|\/)(?:platforms|ui|entry|config)(?:\/|$)/;
 
 function checkAstPurity(filePath: string, sourceText: string): string[] {
   const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.ES2022, true);
