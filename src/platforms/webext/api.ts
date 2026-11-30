@@ -47,6 +47,7 @@ export interface ExtensionApi {
   runtime: {
     id?: string;
     getURL(path: string): string;
+    openOptionsPage?: () => Promise<void> | void;
     sendMessage(message: unknown): Promise<unknown>;
     onMessage: {
       addListener(listener: RuntimeMessageListener): void;

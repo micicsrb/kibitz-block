@@ -1,5 +1,5 @@
 /**
- * Popup entrypoint (Stage 1 stub popup).
+ * Popup entrypoint.
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  */
 

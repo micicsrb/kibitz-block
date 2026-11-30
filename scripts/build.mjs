@@ -53,8 +53,10 @@ const TARGETS = [
 function copyStaticAssets(outDir) {
   const iconsDest = resolve(outDir, "icons");
   const popupDest = resolve(outDir, "popup");
+  const optionsDest = resolve(outDir, "options");
   mkdirSync(iconsDest, { recursive: true });
   mkdirSync(popupDest, { recursive: true });
+  mkdirSync(optionsDest, { recursive: true });
 
   for (const size of ICON_SIZES) {
     const src = resolve(rootDir, "assets", "icons", `icon-${size}.png`);
@@ -71,6 +73,15 @@ function copyStaticAssets(outDir) {
   copyFileSync(
     resolve(rootDir, "src", "ui", "popup", "popup.css"),
     resolve(popupDest, "popup.css"),
+  );
+
+  copyFileSync(
+    resolve(rootDir, "src", "ui", "options", "options.html"),
+    resolve(optionsDest, "options.html"),
+  );
+  copyFileSync(
+    resolve(rootDir, "src", "ui", "options", "options.css"),
+    resolve(optionsDest, "options.css"),
   );
 }
 
@@ -105,8 +116,20 @@ async function buildTarget(target) {
     }),
     build({
       ...common,
+      entryPoints: [resolve(rootDir, "src", "entry", "content-embed.ts")],
+      outfile: resolve(target.outDir, "content-embed.js"),
+      format: "iife",
+    }),
+    build({
+      ...common,
       entryPoints: [resolve(rootDir, "src", "entry", "popup.ts")],
       outfile: resolve(target.outDir, "popup", "popup.js"),
+      format: "iife",
+    }),
+    build({
+      ...common,
+      entryPoints: [resolve(rootDir, "src", "entry", "options.ts")],
+      outfile: resolve(target.outDir, "options", "options.js"),
       format: "iife",
     }),
   ]);

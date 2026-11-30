@@ -259,6 +259,162 @@ export function canonicalizeYoutubeChannelId(raw: string): string | null {
 }
 
 /**
+ * Canonicalize a raw Twitch URL, path, or username into a normalized lowercase channel login slug.
+ * Returns null if empty, malformed, or clearly a reserved non-channel Twitch path.
+ */
+const RESERVED_TWITCH_SLUGS = new Set([
+  "directory",
+  "videos",
+  "downloads",
+  "jobs",
+  "turbo",
+  "settings",
+  "subscriptions",
+  "inventory",
+  "drops",
+  "wallet",
+  "p",
+  "u",
+  "moderator",
+  "popout",
+  "search",
+  "prime",
+  "friends",
+  "messages",
+  "following",
+  "browse",
+  "team",
+  "teams",
+  "activate",
+  "login",
+  "signup",
+  "logout",
+  "store",
+  "products",
+  "broadcast",
+  "creatorcamp",
+  "safety",
+  "security",
+  "privacy",
+  "about",
+  "press",
+  "partners",
+  "affiliates",
+  "developers",
+  "mobile",
+  "clip",
+  "clips",
+]);
+
+export function canonicalizeTwitchChannelId(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  let value = raw.trim();
+  if (value.length === 0) return null;
+
+  const schemeIdx = value.indexOf("://");
+  if (schemeIdx !== -1) {
+    const pathStart = value.indexOf("/", schemeIdx + 3);
+    value = pathStart === -1 ? "" : value.slice(pathStart);
+  }
+
+  const queryIdx = value.search(/[?#]/);
+  if (queryIdx !== -1) {
+    value = value.slice(0, queryIdx);
+  }
+
+  value = value.replace(/^\/+/, "").replace(/\/+$/, "");
+  if (value.length === 0) return null;
+
+  const firstSeg = value.split("/")[0]?.trim().toLowerCase() ?? "";
+  if (!/^[a-z0-9_]{2,32}$/.test(firstSeg)) {
+    return null;
+  }
+  if (RESERVED_TWITCH_SLUGS.has(firstSeg)) {
+    return null;
+  }
+
+  return firstSeg;
+}
+
+/**
+ * Canonicalize a channel ID for a given platform.
+ */
+export function canonicalizeChannelId(platform: PlatformId, raw: string): string | null {
+  return platform === "youtube"
+    ? canonicalizeYoutubeChannelId(raw)
+    : canonicalizeTwitchChannelId(raw);
+}
+
+/**
+ * Keys disallowed for remapped hold-to-peek shortcuts (modifier-only, player-breaking, or browser navigation).
+ */
+const DISALLOWED_PEEK_KEYS = new Set([
+  "shift",
+  "control",
+  "ctrl",
+  "alt",
+  "meta",
+  "os",
+  "fn",
+  "altgraph",
+  "capslock",
+  "numlock",
+  "scrolllock",
+  "dead",
+  "process",
+  "unidentified",
+  "tab",
+  "enter",
+  "escape",
+  "esc",
+  "backspace",
+  "delete",
+  "insert",
+  " ",
+  "space",
+  "spacebar",
+  "arrowup",
+  "arrowdown",
+  "arrowleft",
+  "arrowright",
+  "home",
+  "end",
+  "pageup",
+  "pagedown",
+  "contextmenu",
+  "printscreen",
+  "pause",
+  "f1",
+  "f2",
+  "f3",
+  "f4",
+  "f5",
+  "f6",
+  "f7",
+  "f8",
+  "f9",
+  "f10",
+  "f11",
+  "f12",
+]);
+
+/**
+ * Validate and normalize a user-recorded peek hotkey (single printable non-space key).
+ * Returns normalized lowercase key string, or null if unsafe/unsupported.
+ */
+export function normalizeRecordedPeekKey(rawKey: string): string | null {
+  if (typeof rawKey !== "string") return null;
+  const lower = rawKey.toLowerCase();
+  if (lower.length === 0 || lower.trim().length === 0) return null;
+  if (DISALLOWED_PEEK_KEYS.has(lower)) return null;
+  // Allow single printable ASCII keys (letters, digits, punctuation) except space.
+  if (lower.length === 1 && /^[\x21-\x7e]$/.test(lower)) {
+    return lower;
+  }
+  return null;
+}
+
+/**
  * Build the quota-safe per-channel sync storage key (`preset:v1:<platform>:<channelId>`).
  */
 export function createChannelPresetKey(platform: PlatformId, channelId: string): string {
@@ -278,10 +434,7 @@ export function normalizeChannelPreset(input: unknown): ChannelPreset | null {
   const platform = input.platform as PlatformId;
 
   if (typeof input.channelId !== "string") return null;
-  const channelId =
-    platform === "youtube"
-      ? canonicalizeYoutubeChannelId(input.channelId)
-      : input.channelId.trim().toLowerCase() || null;
+  const channelId = canonicalizeChannelId(platform, input.channelId);
   if (!channelId) return null;
 
   if (!Array.isArray(input.variants) || input.variants.length === 0) return null;
@@ -396,18 +549,24 @@ export function normalizeUserSettings(input: unknown): UserSettings {
 }
 
 /**
- * Helper to create a new normalized eval mask definition from a rect and current settings.
+ * Helper to create a new normalized mask definition from a rect, role, and optional style overrides.
  */
 export function createMaskDefinition(
   id: string,
   rect: NormalizedRect,
   settings: Pick<UserSettings, "defaultMaskStyle" | "defaultSolidVariant">,
   role: MaskRole = "eval",
+  options?: {
+    style?: MaskFillStyle;
+    solidVariant?: SolidColorVariant;
+    label?: string;
+  },
 ): MaskDefinition | null {
   const normalizedRect = normalizeRect(rect);
   if (!normalizedRect) return null;
 
-  const style = sanitizeMaskStyle(role, settings.defaultMaskStyle);
+  const requestedStyle = options?.style ?? settings.defaultMaskStyle;
+  const style = sanitizeMaskStyle(role, requestedStyle);
   const mask: MaskDefinition = {
     id,
     rect: normalizedRect,
@@ -415,7 +574,59 @@ export function createMaskDefinition(
     style,
   };
   if (style === "solid") {
-    mask.solidVariant = settings.defaultSolidVariant;
+    mask.solidVariant = options?.solidVariant ?? settings.defaultSolidVariant;
+  }
+  if (options?.label) {
+    const trimmed = options.label.trim();
+    if (trimmed.length > 0) {
+      mask.label = trimmed.slice(0, 48);
+    }
   }
   return mask;
+}
+
+/**
+ * Return a new MaskDefinition with updated role, style, solidVariant, and/or rect.
+ * Strictly enforces the eval non-blur invariant (auto-falling back to "sampled" if a blurred
+ * mask is switched to role === "eval").
+ */
+export function updateMaskDefinition(
+  existing: MaskDefinition,
+  patch: {
+    role?: MaskRole;
+    style?: MaskFillStyle;
+    solidVariant?: SolidColorVariant;
+    rect?: NormalizedRect;
+    label?: string;
+  },
+  defaultSolidVariant: SolidColorVariant = "slate",
+): MaskDefinition | null {
+  const nextRole = patch.role ?? existing.role;
+  const requestedStyle = patch.style ?? existing.style;
+  const nextStyle = sanitizeMaskStyle(nextRole, requestedStyle);
+
+  let nextRect = existing.rect;
+  if (patch.rect !== undefined) {
+    const normalized = normalizeRect(patch.rect);
+    if (!normalized) return null;
+    nextRect = normalized;
+  }
+
+  const updated: MaskDefinition = {
+    id: existing.id,
+    rect: nextRect,
+    role: nextRole,
+    style: nextStyle,
+  };
+
+  if (nextStyle === "solid") {
+    updated.solidVariant = patch.solidVariant ?? existing.solidVariant ?? defaultSolidVariant;
+  }
+
+  const nextLabel = patch.label !== undefined ? patch.label.trim() : existing.label;
+  if (nextLabel && nextLabel.length > 0) {
+    updated.label = nextLabel.slice(0, 48);
+  }
+
+  return updated;
 }

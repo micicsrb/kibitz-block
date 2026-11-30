@@ -45,14 +45,28 @@ const OVERLAY_STYLES = `
   transition: opacity 120ms ease, outline-color 140ms ease;
 }
 
+.kb-mask--blur {
+  background-color: rgba(18, 22, 31, 0.36);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
 .kb-mask--near {
   outline-color: rgba(255, 255, 255, 0.36);
   cursor: pointer;
 }
 
+.kb-mask--streamer {
+  pointer-events: none !important;
+  cursor: default !important;
+  outline-color: transparent !important;
+}
+
 .kb-mask--peeking {
   opacity: 0;
   pointer-events: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .kb-mask-canvas {
@@ -60,6 +74,132 @@ const OVERLAY_STYLES = `
   width: 100%;
   height: 100%;
   pointer-events: none;
+}
+
+/* Guess-the-Eval 5-Step Picker & Graded Outline Ring */
+.kb-grade-ring {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 3px;
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+
+.kb-grade-ring--visible {
+  opacity: 1;
+}
+
+.kb-grade-ring--green {
+  border: 2px solid #22c55e;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.7), 0 0 12px rgba(34, 197, 94, 0.45);
+}
+
+.kb-grade-ring--amber {
+  border: 2px solid #f59e0b;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.7), 0 0 12px rgba(245, 158, 11, 0.45);
+}
+
+.kb-grade-ring--red {
+  border: 2px solid #dc5b5b;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.7), 0 0 12px rgba(220, 91, 91, 0.42);
+}
+
+.kb-guess-picker {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 9px;
+  background: rgba(15, 19, 28, 0.96);
+  color: #f1f5f9;
+  color-scheme: only dark;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+  pointer-events: auto;
+  user-select: none;
+  min-width: 196px;
+}
+
+.kb-guess-picker[hidden] {
+  display: none;
+}
+
+.kb-guess-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: #cbd5e1;
+  font-weight: 600;
+}
+
+.kb-guess-close {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: #94a3b8;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  min-width: 24px;
+  min-height: 24px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.kb-guess-close:hover,
+.kb-guess-close:focus-visible {
+  color: #ffffff;
+  background: rgba(148, 163, 184, 0.2);
+}
+
+.kb-guess-buttons {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+}
+
+.kb-guess-btn {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 34px;
+  min-height: 36px;
+  padding: 4px 3px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: #1a2130;
+  color: #f8fafc;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.kb-guess-btn:hover {
+  background: #2563eb;
+  border-color: #60a5fa;
+  color: #ffffff;
+}
+
+.kb-guess-sym {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.kb-guess-key {
+  font-size: 10px;
+  color: #94a3b8;
+  line-height: 1;
+}
+
+.kb-guess-btn:hover .kb-guess-key {
+  color: #dbeafe;
 }
 
 /* Selection Mode Overlay */
@@ -97,91 +237,146 @@ const OVERLAY_STYLES = `
   box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.7);
 }
 
-/* Compact Selection HUD — opaque dark surface with explicit color-scheme */
+/* Compact Non-Blocking Single-Row Selection HUD (~34px pill with smooth auto-dodge) */
 .kb-hud {
   position: absolute;
-  top: 12px;
+  top: 10px;
   left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  flex-wrap: wrap;
+  transform: translate(-50%, var(--kb-hud-y, 0px));
+  display: inline-flex;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 8px;
-  max-width: calc(100% - 24px);
-  padding: 7px 10px;
-  border-radius: 8px;
-  background: rgba(18, 22, 31, 0.94);
+  gap: 6px;
+  height: 34px;
+  max-width: calc(100% - 20px);
+  padding: 4px 6px;
+  border-radius: 999px;
+  background: rgba(15, 19, 28, 0.95);
   color: #f1f5f9;
   color-scheme: only dark;
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.48);
   pointer-events: auto;
   cursor: default;
-  font-size: 12px;
-  line-height: 1.3;
+  font-size: 11.5px;
+  line-height: 1;
+  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  will-change: transform;
 }
 
-.kb-hud-label {
-  font-weight: 500;
-  color: #e2e8f0;
+.kb-hud-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.18);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  padding: 3px 7px;
+  border-radius: 999px;
   white-space: nowrap;
 }
 
-.kb-hud-scope {
-  display: inline-flex;
-  border-radius: 6px;
-  background: #0f131c;
-  padding: 2px;
-  border: 1px solid rgba(148, 163, 184, 0.2);
+.kb-hud-tag[hidden] {
+  display: none;
 }
 
-.kb-hud-scope-btn {
+.kb-hud-select {
+  appearance: auto;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  background: #0f131c;
+  color: #f1f5f9;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.kb-hud-select:hover {
+  border-color: rgba(148, 163, 184, 0.48);
+}
+
+.kb-hud-group {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  border-radius: 999px;
+  background: #0f131c;
+  padding: 2px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.kb-hud-seg-btn {
   appearance: none;
   border: 0;
   background: transparent;
   color: #94a3b8;
   font: inherit;
   font-size: 11px;
-  font-weight: 500;
-  padding: 4px 8px;
-  border-radius: 4px;
+  font-weight: 550;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
   cursor: pointer;
   white-space: nowrap;
 }
 
-.kb-hud-scope-btn[aria-pressed="true"] {
+.kb-hud-seg-btn[aria-pressed="true"] {
   background: #2563eb;
   color: #ffffff;
 }
 
-.kb-hud-scope-btn:disabled {
-  opacity: 0.45;
+.kb-hud-seg-btn:disabled {
+  opacity: 0.4;
   cursor: not-allowed;
 }
 
 .kb-hud-cancel {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  min-width: 34px;
+  padding: 0 8px;
   border: 1px solid rgba(148, 163, 184, 0.3);
-  background: rgba(30, 41, 59, 0.7);
+  background: rgba(30, 41, 59, 0.78);
   color: #e2e8f0;
   font: inherit;
   font-size: 11px;
-  font-weight: 500;
-  padding: 4px 8px;
-  border-radius: 5px;
+  font-weight: 600;
+  border-radius: 999px;
   cursor: pointer;
   white-space: nowrap;
 }
 
 .kb-hud-cancel:hover {
-  background: rgba(51, 65, 85, 0.9);
+  background: rgba(51, 65, 85, 0.95);
 }
 
 .kb-hud-hint {
-  width: 100%;
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 6px);
+  transform: translateX(-50%);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(15, 19, 28, 0.94);
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  color: #fcd34d;
   font-size: 11px;
-  color: #fbbf24;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
   display: none;
+}
+
+.kb-hud--bottom .kb-hud-hint {
+  top: auto;
+  bottom: calc(100% + 6px);
 }
 
 .kb-hud-hint--visible {
@@ -202,7 +397,7 @@ const OVERLAY_STYLES = `
   padding: 0;
   margin: -1px;
   overflow: hidden;
-  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
 }
@@ -253,7 +448,8 @@ const OVERLAY_STYLES = `
   font: inherit;
   font-size: 14px;
   line-height: 1;
-  padding: 2px 5px;
+  min-width: 24px;
+  min-height: 24px;
   border-radius: 4px;
   cursor: pointer;
 }
@@ -264,16 +460,22 @@ const OVERLAY_STYLES = `
   background: rgba(148, 163, 184, 0.2);
 }
 
-.kb-hud-scope-btn:focus-visible,
+.kb-hud-select:focus-visible,
+.kb-hud-seg-btn:focus-visible,
 .kb-hud-cancel:focus-visible,
-.kb-toast-close:focus-visible {
+.kb-toast-close:focus-visible,
+.kb-guess-btn:focus-visible,
+.kb-guess-close:focus-visible {
   outline: 2px solid #60a5fa;
   outline-offset: 1px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .kb-mask,
-  .kb-toast {
+  .kb-hud,
+  .kb-toast,
+  .kb-grade-ring,
+  .kb-guess-btn {
     transition: none;
   }
 }
@@ -283,9 +485,11 @@ export class ShadowOverlayHost {
   readonly hostElement: HTMLDivElement;
   readonly shadowRoot: ShadowRoot;
   readonly maskContainer: HTMLDivElement;
+  readonly guessContainer: HTMLDivElement;
   readonly selectionContainer: HTMLDivElement;
   readonly toastContainer: HTMLDivElement;
   private mountedParent: HTMLElement | null = null;
+  private elevated = false;
 
   constructor() {
     this.hostElement = document.createElement("div");
@@ -301,6 +505,10 @@ export class ShadowOverlayHost {
     this.maskContainer = document.createElement("div");
     this.maskContainer.className = "kb-layer";
     this.shadowRoot.appendChild(this.maskContainer);
+
+    this.guessContainer = document.createElement("div");
+    this.guessContainer.className = "kb-layer";
+    this.shadowRoot.appendChild(this.guessContainer);
 
     this.selectionContainer = document.createElement("div");
     this.selectionContainer.className = "kb-layer";
@@ -318,7 +526,6 @@ export class ShadowOverlayHost {
       return;
     }
 
-    // Remove any orphaned stale host elements in the target container.
     const existing = parent.querySelectorAll(`:scope > [${HOST_ATTR}="true"]`);
     for (const node of existing) {
       if (node !== this.hostElement) {
@@ -350,10 +557,15 @@ export class ShadowOverlayHost {
   }
 
   setSelectionActive(active: boolean): void {
-    this.applyHostStyle(active);
+    this.setElevated(active);
   }
 
-  private applyHostStyle(selectionActive: boolean): void {
+  setElevated(active: boolean): void {
+    this.elevated = active;
+    this.applyHostStyle(this.elevated);
+  }
+
+  private applyHostStyle(elevated: boolean): void {
     const s = this.hostElement.style;
     s.position = "absolute";
     s.inset = "0";
@@ -363,7 +575,7 @@ export class ShadowOverlayHost {
     s.overflow = "hidden";
     s.boxSizing = "border-box";
     // Keep normal masks below YouTube bottom controls (~60) and above video (~10),
-    // raising above controls only during active Selection Mode.
-    s.zIndex = selectionActive ? "100" : "20";
+    // raising above controls only during active Selection Mode or open Guess-the-Eval picker.
+    s.zIndex = elevated ? "100" : "20";
   }
 }

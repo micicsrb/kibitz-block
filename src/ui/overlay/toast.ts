@@ -4,7 +4,7 @@
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  */
 
-export const FIRST_RUN_TOAST_MESSAGE = "Eval hidden — hold E or click bar to peek";
+export const FIRST_RUN_TOAST_MESSAGE = "Eval hidden. Hold E or click to peek.";
 const DEFAULT_TOAST_DURATION_MS = 3000;
 
 interface DocumentWithAriaNotify extends Document {

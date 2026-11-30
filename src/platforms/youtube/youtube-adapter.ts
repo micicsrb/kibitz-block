@@ -5,7 +5,7 @@
  */
 
 import { canonicalizeYoutubeChannelId } from "../../core/presets/schema.js";
-import type { ChannelInfo, PlatformAdapter } from "../adapter.js";
+import type { ChannelInfo, PageMetadata, PlatformAdapter } from "../adapter.js";
 
 function isVisibleElement(el: Element | null): el is HTMLElement {
   if (!(el instanceof HTMLElement)) return false;
@@ -73,17 +73,21 @@ function readLiveOwnerLink(expectedVideoId: string | null): ChannelInfo | null {
 
 export class YouTubeAdapter implements PlatformAdapter {
   readonly platform = "youtube" as const;
+  readonly isEmbed = false;
 
-  isExcludedUrl(url: URL): boolean {
+  getExclusionReason(url: URL): "shorts" | "embed" | null {
     const path = url.pathname.toLowerCase();
-    // Explicitly exclude YouTube Shorts and Stage 1 embeds.
     if (path === "/shorts" || path.startsWith("/shorts/")) {
-      return true;
+      return "shorts";
     }
     if (path === "/embed" || path.startsWith("/embed/")) {
-      return true;
+      return "embed";
     }
-    return false;
+    return null;
+  }
+
+  isExcludedUrl(url: URL): boolean {
+    return this.getExclusionReason(url) !== null;
   }
 
   getVideoId(url: URL): string | null {
@@ -141,6 +145,39 @@ export class YouTubeAdapter implements PlatformAdapter {
 
   getChannelInfo(expectedVideoId: string | null): ChannelInfo | null {
     return readLiveOwnerLink(expectedVideoId);
+  }
+
+  getPageMetadata(expectedVideoId: string | null): PageMetadata {
+    const watchFlexy = document.querySelector("ytd-watch-flexy");
+    if (watchFlexy && expectedVideoId) {
+      const domVideoId = watchFlexy.getAttribute("video-id");
+      if (domVideoId && domVideoId !== expectedVideoId) {
+        return { title: null, twitchCategory: null };
+      }
+    }
+
+    const titleSelectors = [
+      "ytd-watch-flexy ytd-watch-metadata h1 yt-formatted-string",
+      "ytd-watch-flexy #title h1 yt-formatted-string",
+      "ytd-watch-flexy h1.ytd-watch-metadata",
+      "ytm-slim-video-information-renderer h2",
+    ];
+
+    for (const selector of titleSelectors) {
+      const el = document.querySelector(selector);
+      if (el && isVisibleElement(el)) {
+        const text = el.textContent?.trim();
+        if (text && text.length > 0) {
+          return { title: text, twitchCategory: null };
+        }
+      }
+    }
+
+    const docTitle = document.title.replace(/\s*-\s*YouTube\s*$/i, "").trim();
+    return {
+      title: docTitle.length > 0 && docTitle.toLowerCase() !== "youtube" ? docTitle : null,
+      twitchCategory: null,
+    };
   }
 
   observeNavigation(onNavigate: (reason: "start" | "update") => void): () => void {

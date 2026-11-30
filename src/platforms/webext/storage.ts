@@ -18,6 +18,7 @@ import type {
 import { getExtApi, type StorageChange } from "./api.js";
 
 export const SETTINGS_STORAGE_KEY = "settings:v1";
+export const PRESET_KEY_PREFIX = "preset:v1:";
 const FIRST_RUN_TOAST_KEY = "firstRunToastShown";
 const LAST_CANVAS_PROBE_KEY = "lastCanvasProbe";
 
@@ -71,6 +72,28 @@ export async function deleteChannelPreset(
   const ext = getExtApi();
   const key = createChannelPresetKey(platform, channelId);
   await ext.storage.sync.remove(key);
+}
+
+/**
+ * List all user-saved per-channel presets stored in storage.sync, sorted newest first.
+ */
+export async function listAllChannelPresets(): Promise<ChannelPreset[]> {
+  try {
+    const ext = getExtApi();
+    const all = await ext.storage.sync.get(null);
+    const presets: ChannelPreset[] = [];
+    for (const [key, value] of Object.entries(all)) {
+      if (!key.startsWith(PRESET_KEY_PREFIX)) continue;
+      const normalized = normalizeChannelPreset(value);
+      if (normalized) {
+        presets.push(normalized);
+      }
+    }
+    presets.sort((a, b) => b.updatedAt - a.updatedAt);
+    return presets;
+  } catch {
+    return [];
+  }
 }
 
 export async function getFirstRunToastShown(): Promise<boolean> {

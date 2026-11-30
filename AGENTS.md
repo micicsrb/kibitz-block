@@ -24,6 +24,7 @@ Every human contributor and AI coding agent working in this repository MUST foll
 - **Ephemeral Background Context:** `src/entry/background.ts` runs as an ephemeral MV3 Service Worker in Chromium and an event page in Firefox. Never rely on persistent module-level mutable variables across events; persist durable state in `storage.sync` or `storage.local`.
 - **Shadow DOM Encapsulation:** Every DOM element injected into YouTube or Twitch pages (masks, hover previews, HUDs, toasts, Guess-the-Eval UI) must live inside our isolated Shadow DOM host (`src/ui/overlay/shadow-host.ts`) — except the optional YouTube progress-bar/duration CSS toggle, which uses a single scoped attribute/stylesheet cleanly removable on toggle-off.
 - **Centralized External URLs:** Never hardcode GitHub, Issue, Ko-fi, Sponsor, or documentation URLs in UI or manifest files. Import them exclusively from `src/config/links.ts`.
+- **UI Copy & Typography:** Avoid em-dashes (`—`) in UI copy and user-facing documentation; prefer short sentences, colons, parentheses, or middle dots (`·`). Keep visible labels concise while preserving descriptive `aria-label`s for accessibility.
 
 ---
 

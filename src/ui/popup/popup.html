@@ -8,54 +8,157 @@
     <script src="popup.js" defer></script>
   </head>
   <body>
-    <main class="kb-popup">
+    <div class="kb-popup">
       <header class="kb-header">
         <div class="kb-brand">
           <img class="kb-logo" src="../icons/icon-32.png" width="20" height="20" alt="" />
           <h1 class="kb-title">KibitzBlock</h1>
         </div>
-        <span id="kb-badge" class="kb-pill" aria-live="polite">Checking…</span>
+        <div class="kb-header-right">
+          <span id="kb-badge" class="kb-pill" aria-live="polite">Checking...</span>
+          <button
+            id="kb-open-options"
+            type="button"
+            class="kb-icon-btn"
+            aria-label="Open KibitzBlock Options"
+            title="Options"
+          >
+            ⚙
+          </button>
+        </div>
       </header>
 
-      <section class="kb-status-card" aria-label="Current page status">
-        <div id="kb-channel" class="kb-channel">Detecting YouTube page…</div>
-        <div id="kb-summary" class="kb-summary"></div>
-      </section>
+      <main class="kb-main">
+        <section class="kb-status-card" aria-label="Current page status">
+          <div class="kb-status-top">
+            <div class="kb-status-meta">
+              <div class="kb-channel-row">
+                <span id="kb-platform-tag" class="kb-tag" hidden>YouTube</span>
+                <div id="kb-channel" class="kb-channel">Detecting player...</div>
+              </div>
+              <div id="kb-summary" class="kb-summary"></div>
+            </div>
+            <button id="kb-toggle-active" type="button" class="kb-btn kb-btn--compact" hidden>
+              Pause
+            </button>
+          </div>
+        </section>
 
-      <p id="kb-canvas-warning" class="kb-warning" role="status" hidden>
-        Canvas readback blocked by browser privacy shields — using manual Slate masks
-      </p>
+        <p id="kb-canvas-warning" class="kb-warning" role="status" hidden>
+          Canvas readback blocked by privacy shields. Using Slate masks.
+        </p>
 
-      <div class="kb-actions">
-        <button id="kb-new-mask" type="button" class="kb-btn kb-btn--primary" disabled>
-          New Mask (Click-to-Snap)
-        </button>
-        <button id="kb-clear-masks" type="button" class="kb-btn kb-btn--secondary" disabled>
-          Clear Channel Masks
-        </button>
-      </div>
+        <section class="kb-panel">
+          <fieldset class="kb-fieldset">
+            <legend class="kb-legend">Role</legend>
+            <div class="kb-seg-3">
+              <label class="kb-radio-card" for="kb-role-eval">
+                <input id="kb-role-eval" type="radio" name="mask-role" value="eval" checked />
+                <span>Eval</span>
+              </label>
+              <label class="kb-radio-card" for="kb-role-lines">
+                <input id="kb-role-lines" type="radio" name="mask-role" value="lines" />
+                <span>Lines</span>
+              </label>
+              <label class="kb-radio-card" for="kb-role-custom">
+                <input id="kb-role-custom" type="radio" name="mask-role" value="custom" />
+                <span>Custom</span>
+              </label>
+            </div>
+          </fieldset>
 
-      <fieldset class="kb-fill-group">
-        <legend class="kb-fill-legend">Default Mask Fill</legend>
-        <div class="kb-fill-options">
-          <label class="kb-radio-card">
-            <input type="radio" name="fill-style" value="auto" />
-            <span>Auto</span>
-          </label>
-          <label class="kb-radio-card">
-            <input type="radio" name="fill-style" value="slate" />
-            <span>Flat Dark Slate</span>
-          </label>
-          <label class="kb-radio-card">
-            <input type="radio" name="fill-style" value="black" />
-            <span>Solid Black</span>
-          </label>
-        </div>
-      </fieldset>
+          <fieldset class="kb-fieldset">
+            <legend class="kb-legend">Style</legend>
+            <div class="kb-seg-4">
+              <label class="kb-radio-card" for="kb-fill-auto">
+                <input id="kb-fill-auto" type="radio" name="fill-style" value="auto" checked />
+                <span>Auto</span>
+              </label>
+              <label class="kb-radio-card" for="kb-fill-slate">
+                <input id="kb-fill-slate" type="radio" name="fill-style" value="slate" />
+                <span>Slate</span>
+              </label>
+              <label class="kb-radio-card" for="kb-fill-black">
+                <input id="kb-fill-black" type="radio" name="fill-style" value="black" />
+                <span>Black</span>
+              </label>
+              <label class="kb-radio-card" for="kb-fill-blur" id="kb-fill-blur-card">
+                <input id="kb-fill-blur" type="radio" name="fill-style" value="blur" disabled />
+                <span>Blur</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <button id="kb-new-mask" type="button" class="kb-btn kb-btn--primary" disabled>
+            Add Mask
+          </button>
+        </section>
+
+        <section id="kb-masks-section" class="kb-panel" hidden>
+          <div class="kb-panel-header">
+            <h2 class="kb-section-title">Active Masks</h2>
+            <span id="kb-copy-feedback" class="kb-inline-status" role="status" aria-live="polite"></span>
+          </div>
+          <ul id="kb-mask-list" class="kb-mask-list"></ul>
+          <div class="kb-row-actions">
+            <button
+              id="kb-copy-share"
+              type="button"
+              class="kb-btn kb-btn--secondary"
+              aria-label="Copy Share Code for active masks"
+            >
+              Copy Code
+            </button>
+            <button
+              id="kb-clear-masks"
+              type="button"
+              class="kb-btn kb-btn--danger"
+              aria-label="Clear all active masks"
+            >
+              Clear All
+            </button>
+          </div>
+        </section>
+
+        <section class="kb-toggles" aria-label="Quick toggles">
+          <div class="kb-toggle-row">
+            <input id="kb-toggle-guess" type="checkbox" class="kb-checkbox" />
+            <label for="kb-toggle-guess" class="kb-toggle-label">
+              <span>Guess the Eval</span>
+              <span class="kb-toggle-hint">5-step picker</span>
+            </label>
+          </div>
+          <div class="kb-toggle-row">
+            <input id="kb-toggle-streamer" type="checkbox" class="kb-checkbox" />
+            <label for="kb-toggle-streamer" class="kb-toggle-label">
+              <span>Streamer Mode</span>
+              <span class="kb-toggle-hint">Hide outlines &amp; peek UI</span>
+            </label>
+          </div>
+          <div id="kb-yt-progress-row" class="kb-toggle-row" hidden>
+            <input id="kb-toggle-yt-progress" type="checkbox" class="kb-checkbox" />
+            <label for="kb-toggle-yt-progress" class="kb-toggle-label">
+              <span>Hide Progress Bar</span>
+              <span class="kb-toggle-hint">Scrubber &amp; duration</span>
+            </label>
+          </div>
+        </section>
+      </main>
 
       <footer class="kb-footer">
-        Hold <kbd>E</kbd> or click a masked bar to peek
+        <div id="kb-peek-hint" class="kb-peek-hint">
+          Eval hidden. Hold <kbd id="kb-peek-key-kbd">E</kbd> or click to peek.
+        </div>
+        <nav class="kb-footer-links" aria-label="Project links">
+          <button id="kb-footer-options" type="button" class="kb-link-btn">Options</button>
+          <span aria-hidden="true">·</span>
+          <a id="kb-link-github" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <span aria-hidden="true">·</span>
+          <a id="kb-link-kofi" target="_blank" rel="noopener noreferrer">Ko-fi</a>
+          <span aria-hidden="true">·</span>
+          <a id="kb-link-sponsors" target="_blank" rel="noopener noreferrer">Sponsors</a>
+        </nav>
       </footer>
-    </main>
+    </div>
   </body>
 </html>

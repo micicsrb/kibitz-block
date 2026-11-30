@@ -1,7 +1,7 @@
 /**
- * Shadow DOM mask renderer: aligns masks to Rendered Video Content Rect, computes lazy
- * Auto outer-rim fills (median RGB or axis-aware 1D stretch), Slate/Black fills,
- * pointer-proximity subtle outlines, and click-to-peek interception.
+ * Shadow DOM mask renderer: aligns multi-box masks to Rendered Video Content Rect,
+ * computes lazy Auto outer-rim fills, Slate/Black solid fills, and Frosted Blur (non-eval only),
+ * pointer-proximity outlines, opt-in hover-to-peek, click-to-peek, and Streamer Mode suppression.
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  */
 
@@ -17,6 +17,7 @@ import type {
 } from "../../core/types.js";
 
 const PROXIMITY_RADIUS_PX = 28;
+const HOVER_EXIT_GRACE_PX = 4;
 
 interface MaskNodeEntry {
   mask: MaskDefinition;
@@ -27,7 +28,19 @@ interface MaskNodeEntry {
 }
 
 export interface MaskLayerCallbacks {
-  onMaskClick: (maskId: string) => void;
+  onMaskClick: (mask: MaskDefinition, cssRect: PixelRect | null) => void;
+  onMaskHoverChange?: (mask: MaskDefinition, hovering: boolean) => void;
+}
+
+type MaskLayerSettings = Pick<
+  UserSettings,
+  "defaultSolidVariant" | "streamerMode" | "peekKey" | "hoverPeekEnabled" | "guessEvalEnabled"
+>;
+
+function roleLabel(role: MaskDefinition["role"]): string {
+  if (role === "eval") return "Evaluation bar";
+  if (role === "lines") return "Engine lines";
+  return "Spoiler region";
 }
 
 export class MaskLayer {
@@ -36,9 +49,16 @@ export class MaskLayer {
   private entries = new Map<string, MaskNodeEntry>();
   private masks: MaskDefinition[] = [];
   private contentRect: PixelRect | null = null;
-  private settings: Pick<UserSettings, "defaultSolidVariant"> = { defaultSolidVariant: "slate" };
+  private settings: MaskLayerSettings = {
+    defaultSolidVariant: "slate",
+    streamerMode: false,
+    peekKey: "e",
+    hoverPeekEnabled: false,
+    guessEvalEnabled: false,
+  };
   private canvasDegraded = false;
   private peeking: ReadonlySet<string> | "all" = new Set();
+  private hoveredIds = new Set<string>();
   private proximityHost: HTMLElement | null = null;
   private proximityRafId: number | null = null;
   private lastPointerClient: { x: number; y: number } | null = null;
@@ -72,12 +92,27 @@ export class MaskLayer {
     this.selectionModeActive = active;
     if (active) {
       this.clearProximityHighlights();
+      this.clearAllHoverStates();
     }
   }
 
-  setSettings(settings: Pick<UserSettings, "defaultSolidVariant">): void {
+  setSettings(settings: MaskLayerSettings): void {
+    const prevSolid = this.settings.defaultSolidVariant;
+    const prevStreamer = this.settings.streamerMode;
     this.settings = settings;
-    this.invalidateFillCache();
+
+    if (prevSolid !== settings.defaultSolidVariant) {
+      this.invalidateFillCache();
+    }
+
+    if (settings.streamerMode) {
+      this.clearProximityHighlights();
+      this.clearAllHoverStates();
+    }
+
+    if (prevStreamer !== settings.streamerMode || true) {
+      this.applyInteractivityAttributes();
+    }
   }
 
   setCanvasDegraded(degraded: boolean): void {
@@ -86,12 +121,29 @@ export class MaskLayer {
     this.invalidateFillCache();
   }
 
+  getMaskCssRect(maskId: string): PixelRect | null {
+    return this.entries.get(maskId)?.cssRect ?? null;
+  }
+
+  getFirstEvalMask(): { mask: MaskDefinition; cssRect: PixelRect | null } | null {
+    for (const entry of this.entries.values()) {
+      if (entry.mask.role === "eval") {
+        return { mask: entry.mask, cssRect: entry.cssRect };
+      }
+    }
+    return null;
+  }
+
   setMasks(masks: MaskDefinition[]): void {
     this.masks = masks;
     const nextIds = new Set(masks.map((m) => m.id));
 
     for (const [id, entry] of this.entries) {
       if (!nextIds.has(id)) {
+        if (this.hoveredIds.has(id)) {
+          this.hoveredIds.delete(id);
+          this.callbacks.onMaskHoverChange?.(entry.mask, false);
+        }
         entry.el.remove();
         this.entries.delete(id);
       }
@@ -102,25 +154,28 @@ export class MaskLayer {
       if (!entry) {
         const el = document.createElement("div");
         el.className = "kb-mask";
-        el.setAttribute("role", "button");
-        el.setAttribute("aria-label", "Evaluation hidden — click or hold E to peek");
+        el.dataset.maskId = mask.id;
+        el.dataset.maskRole = mask.role;
         el.addEventListener("pointerdown", (event) => {
-          if (event.button !== 0 || this.selectionModeActive) return;
+          if (event.button !== 0 || this.selectionModeActive || this.settings.streamerMode) return;
           event.stopPropagation();
         });
         el.addEventListener("mousedown", (event) => {
-          if (event.button !== 0 || this.selectionModeActive) return;
+          if (event.button !== 0 || this.selectionModeActive || this.settings.streamerMode) return;
           event.stopPropagation();
         });
         el.addEventListener("mouseup", (event) => {
-          if (event.button !== 0 || this.selectionModeActive) return;
+          if (event.button !== 0 || this.selectionModeActive || this.settings.streamerMode) return;
           event.stopPropagation();
         });
         el.addEventListener("click", (event) => {
-          if (this.selectionModeActive) return;
+          if (this.selectionModeActive || this.settings.streamerMode) return;
           event.preventDefault();
           event.stopPropagation();
-          this.callbacks.onMaskClick(mask.id);
+          const current = this.entries.get(mask.id);
+          if (current) {
+            this.callbacks.onMaskClick(current.mask, current.cssRect);
+          }
         });
         this.container.appendChild(el);
         entry = {
@@ -133,9 +188,11 @@ export class MaskLayer {
         this.entries.set(mask.id, entry);
       } else {
         entry.mask = mask;
+        entry.el.dataset.maskRole = mask.role;
       }
     }
 
+    this.applyInteractivityAttributes();
     this.applyLayout();
     this.applyPeekClasses();
   }
@@ -176,6 +233,12 @@ export class MaskLayer {
         continue;
       }
 
+      if (effective.style === "blur") {
+        this.applyBlurFill(entry);
+        entry.fillKey = desiredKey;
+        continue;
+      }
+
       if (effective.style === "solid") {
         this.applySolidFill(entry, DEFAULT_SOLID_COLORS[effective.solidVariant]);
         entry.fillKey = desiredKey;
@@ -187,9 +250,7 @@ export class MaskLayer {
           sharedFrame = captureFrame();
         }
         if (!sharedFrame) {
-          // Video frame not decodable yet or readback unavailable: render clean Slate until ready.
           this.applySolidFill(entry, DEFAULT_SOLID_COLORS.slate);
-          // Leave fillKey empty when video simply isn't decoded yet so next ready event resamples.
           if (this.canvasDegraded) {
             entry.fillKey = desiredKey;
           }
@@ -209,10 +270,29 @@ export class MaskLayer {
       window.cancelAnimationFrame(this.proximityRafId);
       this.proximityRafId = null;
     }
+    this.hoveredIds.clear();
     for (const entry of this.entries.values()) {
       entry.el.remove();
     }
     this.entries.clear();
+  }
+
+  private applyInteractivityAttributes(): void {
+    const keyDisplay = this.settings.peekKey.toUpperCase();
+    for (const entry of this.entries.values()) {
+      entry.el.classList.toggle("kb-mask--streamer", this.settings.streamerMode);
+      if (this.settings.streamerMode) {
+        entry.el.removeAttribute("role");
+        entry.el.removeAttribute("aria-label");
+      } else {
+        entry.el.setAttribute("role", "button");
+        const base = entry.mask.label ?? roleLabel(entry.mask.role);
+        entry.el.setAttribute(
+          "aria-label",
+          `${base} hidden. Click or hold ${keyDisplay} to peek.`,
+        );
+      }
+    }
   }
 
   private applyLayout(): void {
@@ -243,7 +323,17 @@ export class MaskLayer {
     }
   }
 
+  private applyBlurFill(entry: MaskNodeEntry): void {
+    if (entry.canvas) {
+      entry.canvas.remove();
+      entry.canvas = null;
+    }
+    entry.el.style.backgroundColor = "";
+    entry.el.classList.add("kb-mask--blur");
+  }
+
   private applySolidFill(entry: MaskNodeEntry, cssColor: string): void {
+    entry.el.classList.remove("kb-mask--blur");
     if (entry.canvas) {
       entry.canvas.remove();
       entry.canvas = null;
@@ -252,6 +342,8 @@ export class MaskLayer {
   }
 
   private applyRimFillResult(entry: MaskNodeEntry, result: RimFillResult): void {
+    entry.el.classList.remove("kb-mask--blur");
+
     if (result.mode === "solid") {
       this.applySolidFill(
         entry,
@@ -285,23 +377,30 @@ export class MaskLayer {
   }
 
   private handlePointerMove = (event: PointerEvent): void => {
-    if (this.selectionModeActive || this.entries.size === 0) return;
+    if (this.selectionModeActive || this.settings.streamerMode || this.entries.size === 0) return;
     this.lastPointerClient = { x: event.clientX, y: event.clientY };
     if (this.proximityRafId !== null) return;
     this.proximityRafId = window.requestAnimationFrame(() => {
       this.proximityRafId = null;
-      this.updateProximityHighlights();
+      this.updatePointerStates();
     });
   };
 
   private handlePointerLeave = (): void => {
     this.lastPointerClient = null;
     this.clearProximityHighlights();
+    this.clearAllHoverStates();
   };
 
-  private updateProximityHighlights(): void {
-    if (!this.lastPointerClient || !this.proximityHost || this.selectionModeActive) {
+  private updatePointerStates(): void {
+    if (
+      !this.lastPointerClient ||
+      !this.proximityHost ||
+      this.selectionModeActive ||
+      this.settings.streamerMode
+    ) {
       this.clearProximityHighlights();
+      this.clearAllHoverStates();
       return;
     }
 
@@ -309,22 +408,54 @@ export class MaskLayer {
     const px = this.lastPointerClient.x - hostRect.left;
     const py = this.lastPointerClient.y - hostRect.top;
 
-    for (const entry of this.entries.values()) {
+    for (const [id, entry] of this.entries) {
       const box = entry.cssRect;
       if (!box) {
         entry.el.classList.remove("kb-mask--near");
+        if (this.hoveredIds.delete(id)) {
+          this.callbacks.onMaskHoverChange?.(entry.mask, false);
+        }
         continue;
       }
+
       const dx = Math.max(box.x - px, 0, px - (box.x + box.width));
       const dy = Math.max(box.y - py, 0, py - (box.y + box.height));
       const dist = Math.hypot(dx, dy);
       entry.el.classList.toggle("kb-mask--near", dist <= PROXIMITY_RADIUS_PX);
+
+      // Flicker-free hover tracking using pointer coordinates (even while peeking sets pointer-events: none).
+      const wasHovered = this.hoveredIds.has(id);
+      const margin = wasHovered ? HOVER_EXIT_GRACE_PX : 0;
+      const isInside =
+        px >= box.x - margin &&
+        px <= box.x + box.width + margin &&
+        py >= box.y - margin &&
+        py <= box.y + box.height + margin;
+
+      if (isInside && !wasHovered) {
+        this.hoveredIds.add(id);
+        this.callbacks.onMaskHoverChange?.(entry.mask, true);
+      } else if (!isInside && wasHovered) {
+        this.hoveredIds.delete(id);
+        this.callbacks.onMaskHoverChange?.(entry.mask, false);
+      }
     }
   }
 
   private clearProximityHighlights(): void {
     for (const entry of this.entries.values()) {
       entry.el.classList.remove("kb-mask--near");
+    }
+  }
+
+  private clearAllHoverStates(): void {
+    if (this.hoveredIds.size === 0) return;
+    for (const id of Array.from(this.hoveredIds)) {
+      this.hoveredIds.delete(id);
+      const entry = this.entries.get(id);
+      if (entry) {
+        this.callbacks.onMaskHoverChange?.(entry.mask, false);
+      }
     }
   }
 }

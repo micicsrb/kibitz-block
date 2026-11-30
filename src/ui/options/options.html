@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Settings | KibitzBlock</title>
+    <link rel="stylesheet" href="options.css" />
+    <script src="options.js" defer></script>
+  </head>
+  <body>
+    <div class="kb-page">
+      <header class="kb-page-header">
+        <div class="kb-brand">
+          <img src="../icons/icon-48.png" width="32" height="32" alt="" class="kb-logo" />
+          <div>
+            <h1 class="kb-title">KibitzBlock Settings</h1>
+            <p class="kb-subtitle">Local chess eval and engine spoiler shield for YouTube and Twitch</p>
+          </div>
+        </div>
+        <span id="kb-save-status" class="kb-save-status" role="status" aria-live="polite"></span>
+      </header>
+
+      <main class="kb-main">
+        <section class="kb-card">
+          <h2 class="kb-card-title">Activation &amp; Mask Appearance</h2>
+
+          <div class="kb-check-row">
+            <input id="opt-enabled" type="checkbox" name="enabled" class="kb-checkbox" />
+            <label for="opt-enabled" class="kb-check-label">
+              <strong>Enable KibitzBlock</strong>
+              <span>Master toggle across YouTube, Twitch, and embedded players</span>
+            </label>
+          </div>
+
+          <fieldset class="kb-fieldset">
+            <legend class="kb-legend">Activation Mode</legend>
+            <div class="kb-radio-stack">
+              <div class="kb-radio-row">
+                <input id="opt-mode-smart" type="radio" name="activationMode" value="smart_auto" />
+                <label for="opt-mode-smart">
+                  <strong>Smart Auto</strong>
+                  <span>Stays completely dormant on non-chess videos; activates on Twitch Chess, chess titles/channels, and channels with saved presets.</span>
+                </label>
+              </div>
+              <div class="kb-radio-row">
+                <input id="opt-mode-always" type="radio" name="activationMode" value="always_on" />
+                <label for="opt-mode-always">
+                  <strong>Always On</strong>
+                  <span>Active on all eligible YouTube and Twitch video pages.</span>
+                </label>
+              </div>
+              <div class="kb-radio-row">
+                <input id="opt-mode-manual" type="radio" name="activationMode" value="manual_only" />
+                <label for="opt-mode-manual">
+                  <strong>Manual Only</strong>
+                  <span>Never runs automatic detection; applies only user-saved or manually drawn masks.</span>
+                </label>
+              </div>
+            </div>
+          </fieldset>
+
+          <fieldset class="kb-fieldset">
+            <legend class="kb-legend">Default Eval Mask Fill Style</legend>
+            <p class="kb-hint" id="opt-fill-hint">
+              Frosted Blur is intentionally restricted to non-eval masks (Engine Lines &amp; Custom) so eval ratios never leak.
+            </p>
+            <div class="kb-radio-grid">
+              <label class="kb-choice-card" for="opt-fill-auto">
+                <input id="opt-fill-auto" type="radio" name="defaultFill" value="auto" aria-describedby="opt-fill-hint" />
+                <span><strong>Auto</strong><small>Match surrounding rim</small></span>
+              </label>
+              <label class="kb-choice-card" for="opt-fill-slate">
+                <input id="opt-fill-slate" type="radio" name="defaultFill" value="slate" aria-describedby="opt-fill-hint" />
+                <span><strong>Slate</strong><small>#1e222a neutral fill</small></span>
+              </label>
+              <label class="kb-choice-card" for="opt-fill-black">
+                <input id="opt-fill-black" type="radio" name="defaultFill" value="black" aria-describedby="opt-fill-hint" />
+                <span><strong>Black</strong><small>#000000 pure black</small></span>
+              </label>
+            </div>
+          </fieldset>
+        </section>
+
+        <section class="kb-card">
+          <h2 class="kb-card-title">Peek, Guess the Eval &amp; Spoiler Shield</h2>
+
+          <div class="kb-field-row">
+            <div class="kb-field-info">
+              <label for="opt-peek-record" class="kb-field-label">Hold-to-Peek Hotkey</label>
+              <span id="opt-hotkey-hint" class="kb-hint">
+                Single printable key (automatically ignored while typing in chat, comments, or search).
+              </span>
+            </div>
+            <div class="kb-hotkey-controls">
+              <kbd id="opt-peek-key-display" class="kb-kbd-lg">E</kbd>
+              <button
+                id="opt-peek-record"
+                type="button"
+                class="kb-btn kb-btn--secondary"
+                aria-describedby="opt-hotkey-hint opt-hotkey-status"
+              >
+                Record Key
+              </button>
+              <button id="opt-peek-reset" type="button" class="kb-btn kb-btn--ghost">
+                Reset (E)
+              </button>
+            </div>
+          </div>
+          <p id="opt-hotkey-status" class="kb-inline-msg" role="status" aria-live="polite"></p>
+
+          <div class="kb-field-row">
+            <div class="kb-field-info">
+              <label for="opt-peek-duration" class="kb-field-label">Click-to-Peek Duration</label>
+              <span id="opt-peek-duration-hint" class="kb-hint">How long a clicked mask stays revealed before auto-rehiding (500–15000 ms).</span>
+            </div>
+            <div class="kb-range-wrap">
+              <input
+                id="opt-peek-duration"
+                type="range"
+                name="peekDurationMs"
+                min="500"
+                max="15000"
+                step="250"
+                aria-describedby="opt-peek-duration-hint"
+              />
+              <output id="opt-peek-duration-val" for="opt-peek-duration" class="kb-output">3.0 s</output>
+            </div>
+          </div>
+
+          <div class="kb-check-row">
+            <input id="opt-hover-peek" type="checkbox" name="hoverPeekEnabled" class="kb-checkbox" />
+            <label for="opt-hover-peek" class="kb-check-label">
+              <strong>Hover-to-Peek (opt-in)</strong>
+              <span>Reveal a masked box automatically after hovering over it for the dwell delay below</span>
+            </label>
+          </div>
+
+          <div class="kb-field-row kb-field-row--indented">
+            <div class="kb-field-info">
+              <label for="opt-hover-delay" class="kb-field-label">Hover Dwell Delay</label>
+              <span id="opt-hover-delay-hint" class="kb-hint">Time before hover reveals the mask (50–3000 ms).</span>
+            </div>
+            <div class="kb-range-wrap">
+              <input
+                id="opt-hover-delay"
+                type="range"
+                name="hoverPeekDelayMs"
+                min="50"
+                max="3000"
+                step="50"
+                aria-describedby="opt-hover-delay-hint"
+              />
+              <output id="opt-hover-delay-val" for="opt-hover-delay" class="kb-output">300 ms</output>
+            </div>
+          </div>
+
+          <div class="kb-divider"></div>
+
+          <div class="kb-check-row">
+            <input id="opt-guess-eval" type="checkbox" name="guessEvalEnabled" class="kb-checkbox" />
+            <label for="opt-guess-eval" class="kb-check-label">
+              <strong>Guess the Eval (5-step local trainer)</strong>
+              <span>Shows a compact [+- · ± · = · ∓ · -+] picker on eval peek and flashes green, amber, or red locally</span>
+            </label>
+          </div>
+
+          <div class="kb-check-row">
+            <input id="opt-streamer-mode" type="checkbox" name="streamerMode" class="kb-checkbox" />
+            <label for="opt-streamer-mode" class="kb-check-label">
+              <strong>Streamer / Coach Mode</strong>
+              <span>Suppresses all hover outlines, peek cursors, Guess-the-Eval prompts, and first-run toasts for OBS or coaching</span>
+            </label>
+          </div>
+
+          <div class="kb-check-row">
+            <input id="opt-yt-progress" type="checkbox" name="hideYoutubeProgressBar" class="kb-checkbox" />
+            <label for="opt-yt-progress" class="kb-check-label">
+              <strong>Hide Progress Bar (YouTube)</strong>
+              <span>Hides scrubber bar, chapters, preview thumbnails, and duration while keeping playback controls usable</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="kb-card">
+          <h2 class="kb-card-title">Saved Channel Presets &amp; Share Codes</h2>
+
+          <form id="kb-import-form" class="kb-import-form" novalidate aria-labelledby="kb-import-heading">
+            <h3 id="kb-import-heading" class="kb-sub-heading">Import Preset Share Code</h3>
+            <div class="kb-form-field">
+              <label for="kb-import-code" class="kb-field-label">Share Code</label>
+              <span id="kb-import-hint" class="kb-hint">
+                Paste a <code>KB1:...</code> code exported from KibitzBlock. Eval masks using blur or out-of-bounds coordinates are rejected.
+              </span>
+              <textarea
+                id="kb-import-code"
+                name="shareCode"
+                rows="2"
+                class="kb-textarea"
+                placeholder="KB1:eyJzY2hlbWFWZXJzaW9uIjoxLC4uLn0"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                aria-describedby="kb-import-hint kb-import-status"
+                required
+              ></textarea>
+            </div>
+
+            <div class="kb-import-override">
+              <div class="kb-form-field">
+                <label for="kb-import-platform" class="kb-field-label">Target Platform (optional override)</label>
+                <select id="kb-import-platform" name="targetPlatform" class="kb-select">
+                  <option value="">Use Share Code default</option>
+                  <option value="youtube">YouTube</option>
+                  <option value="twitch">Twitch</option>
+                </select>
+              </div>
+              <div class="kb-form-field">
+                <label for="kb-import-channel" class="kb-field-label">Target Channel (optional override)</label>
+                <input
+                  id="kb-import-channel"
+                  name="targetChannel"
+                  type="text"
+                  class="kb-input"
+                  placeholder="@gothamchess or gmhikaru"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                />
+              </div>
+            </div>
+
+            <div class="kb-import-actions">
+              <button type="submit" class="kb-btn kb-btn--primary">Import Preset</button>
+              <p id="kb-import-status" class="kb-inline-msg" role="status" aria-live="polite"></p>
+            </div>
+          </form>
+
+          <div class="kb-divider"></div>
+
+          <div class="kb-presets-header">
+            <h3 class="kb-sub-heading">Saved Channels</h3>
+            <span id="kb-preset-count" class="kb-hint">0 saved</span>
+          </div>
+
+          <p id="kb-presets-empty" class="kb-empty-state">
+            No channel presets saved yet. Draw a mask on YouTube or Twitch, or import a <code>KB1:</code> Share Code above.
+          </p>
+          <ul id="kb-presets-list" class="kb-presets-list"></ul>
+        </section>
+      </main>
+
+      <footer class="kb-card kb-about-card">
+        <div class="kb-about-text">
+          <h2 class="kb-card-title">Open Source &amp; Privacy</h2>
+          <p class="kb-hint">
+            KibitzBlock runs 100% locally with zero telemetry and zero network calls.
+            Free and open source under GNU GPLv3. Copyright (C) 2026 micicsrb and KibitzBlock contributors.
+          </p>
+        </div>
+        <nav class="kb-about-links" aria-label="External project and support links">
+          <a id="opt-link-github" class="kb-btn kb-btn--secondary" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a id="opt-link-issues" class="kb-btn kb-btn--secondary" target="_blank" rel="noopener noreferrer">Report Issue</a>
+          <a id="opt-link-kofi" class="kb-btn kb-btn--secondary" target="_blank" rel="noopener noreferrer">Support on Ko-fi</a>
+          <a id="opt-link-sponsors" class="kb-btn kb-btn--secondary" target="_blank" rel="noopener noreferrer">GitHub Sponsors</a>
+        </nav>
+      </footer>
+    </div>
+  </body>
+</html>

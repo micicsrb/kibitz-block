@@ -3,39 +3,86 @@
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  */
 
-import type { CanvasProbeStatus, MaskFillStyle, SolidColorVariant } from "../../core/types.js";
+import type { ChessMatchReason } from "../../core/presets/matcher.js";
+import type {
+  ActivationMode,
+  CanvasProbeStatus,
+  MaskFillStyle,
+  MaskRole,
+  PlatformId,
+  SolidColorVariant,
+  UserSettings,
+} from "../../core/types.js";
 import { getExtApi, type MessageSenderLike } from "./api.js";
 
 export type PageAvailabilityState =
   | "ready"
+  | "dormant_non_chess"
+  | "paused"
   | "excluded_shorts"
   | "no_video"
   | "pip_paused";
 
+export interface MaskSummary {
+  id: string;
+  role: MaskRole;
+  style: MaskFillStyle;
+  solidVariant?: SolidColorVariant;
+  scope: "channel" | "session";
+  label?: string;
+}
+
 export interface PageStatus {
   state: PageAvailabilityState;
-  platform: "youtube";
+  platform: PlatformId;
+  isEmbed: boolean;
   channelId: string | null;
   channelDisplayName: string | null;
   videoId: string | null;
+  videoTitle: string | null;
+  twitchCategory: string | null;
+  activationMode: ActivationMode;
+  tabOverride: "active" | "paused" | null;
+  matchReason: ChessMatchReason;
+  masks: MaskSummary[];
   maskCount: number;
   sessionMaskCount: number;
   selecting: boolean;
   canvasReadback: CanvasProbeStatus;
   defaultMaskStyle: MaskFillStyle;
   defaultSolidVariant: SolidColorVariant;
+  settings: UserSettings;
+  shareCode: string | null;
 }
 
 export type PopupToContentMessage =
   | { type: "KB_GET_STATUS" }
-  | { type: "KB_START_SELECTION" }
+  | {
+      type: "KB_START_SELECTION";
+      role?: MaskRole;
+      style?: MaskFillStyle;
+      solidVariant?: SolidColorVariant;
+      replaceMaskId?: string;
+      replaceScope?: "channel" | "session";
+    }
   | { type: "KB_CANCEL_SELECTION" }
+  | {
+      type: "KB_UPDATE_MASK";
+      maskId: string;
+      scope: "channel" | "session";
+      role: MaskRole;
+      style: MaskFillStyle;
+      solidVariant?: SolidColorVariant;
+    }
+  | { type: "KB_DELETE_MASK"; maskId: string; scope: "channel" | "session" }
   | { type: "KB_CLEAR_CHANNEL_MASKS" }
   | {
       type: "KB_SET_FILL_STYLE";
       style: MaskFillStyle;
       solidVariant?: SolidColorVariant;
-    };
+    }
+  | { type: "KB_TOGGLE_TAB_ACTIVE" }
+  | { type: "KB_UPDATE_SETTINGS"; patch: Partial<UserSettings> };
 
 export type ContentToBackgroundMessage = {
   type: "KB_UPDATE_BADGE";
@@ -52,8 +99,12 @@ const POPUP_MESSAGE_TYPES = new Set<PopupToContentMessage["type"]>([
   "KB_GET_STATUS",
   "KB_START_SELECTION",
   "KB_CANCEL_SELECTION",
+  "KB_UPDATE_MASK",
+  "KB_DELETE_MASK",
   "KB_CLEAR_CHANNEL_MASKS",
   "KB_SET_FILL_STYLE",
+  "KB_TOGGLE_TAB_ACTIVE",
+  "KB_UPDATE_SETTINGS",
 ]);
 
 function isPopupToContentMessage(value: unknown): value is PopupToContentMessage {
@@ -84,7 +135,7 @@ export async function sendMessageToActiveTab<T extends ContentResponse>(
     const response = await ext.tabs.sendMessage(activeTab.id, message);
     return (response as T) ?? null;
   } catch {
-    // Active tab is not an eligible YouTube page or content script has not loaded yet.
+    // Active tab is not an eligible YouTube/Twitch/embed page or content script has not loaded yet.
     return null;
   }
 }

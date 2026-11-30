@@ -5,14 +5,17 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  canonicalizeTwitchChannelId,
   canonicalizeYoutubeChannelId,
   createChannelPresetKey,
   DEFAULT_USER_SETTINGS,
   normalizeChannelPreset,
   normalizeMaskDefinition,
+  normalizeRecordedPeekKey,
   normalizeUserSettings,
   resolveEffectiveFill,
   sanitizeMaskStyle,
+  updateMaskDefinition,
 } from "../src/core/presets/schema.js";
 
 describe("presets schema v1", () => {
@@ -141,5 +144,65 @@ describe("presets schema v1", () => {
     expect(custom.hoverPeekDelayMs).toBe(50);
     expect(custom.defaultMaskStyle).toBe("solid");
     expect(custom.defaultSolidVariant).toBe("black");
+  });
+
+  it("canonicalizes Twitch channel login slugs and rejects reserved Twitch routes", () => {
+    expect(canonicalizeTwitchChannelId("GMHikaru")).toBe("gmhikaru");
+    expect(canonicalizeTwitchChannelId("https://www.twitch.tv/Chess/videos")).toBe("chess");
+    expect(canonicalizeTwitchChannelId("/BotezLive?referrer=raid")).toBe("botezlive");
+    expect(canonicalizeTwitchChannelId("https://www.twitch.tv/directory/category/chess")).toBeNull();
+    expect(canonicalizeTwitchChannelId("https://www.twitch.tv/videos/123456789")).toBeNull();
+    expect(canonicalizeTwitchChannelId("https://www.twitch.tv/settings")).toBeNull();
+    expect(canonicalizeTwitchChannelId("bad-slug!")).toBeNull();
+  });
+
+  it("validates recorded peek hotkeys against modifier-only and dangerous keys", () => {
+    expect(normalizeRecordedPeekKey("E")).toBe("e");
+    expect(normalizeRecordedPeekKey("q")).toBe("q");
+    expect(normalizeRecordedPeekKey("`")).toBe("`");
+    expect(normalizeRecordedPeekKey("Shift")).toBeNull();
+    expect(normalizeRecordedPeekKey("Control")).toBeNull();
+    expect(normalizeRecordedPeekKey("Alt")).toBeNull();
+    expect(normalizeRecordedPeekKey("Meta")).toBeNull();
+    expect(normalizeRecordedPeekKey(" ")).toBeNull();
+    expect(normalizeRecordedPeekKey("Enter")).toBeNull();
+    expect(normalizeRecordedPeekKey("Escape")).toBeNull();
+    expect(normalizeRecordedPeekKey("Tab")).toBeNull();
+    expect(normalizeRecordedPeekKey("F5")).toBeNull();
+  });
+
+  it("updates mask role/style/rect in-place and falls back blur -> sampled when switching to eval", () => {
+    const linesMask = normalizeMaskDefinition({
+      id: "m2",
+      rect: { x: 0.7, y: 0.1, w: 0.25, h: 0.2 },
+      role: "lines",
+      style: "blur",
+    })!;
+
+    // Switching a blurred Lines mask to Eval must coerce style from "blur" -> "sampled" (Auto).
+    const switchedToEval = updateMaskDefinition(linesMask, { role: "eval" });
+    expect(switchedToEval).toEqual({
+      id: "m2",
+      rect: { x: 0.7, y: 0.1, w: 0.25, h: 0.2 },
+      role: "eval",
+      style: "sampled",
+    });
+
+    // Redrawing rect preserves id, role, and style while normalizing coordinates to 4 decimals.
+    const redrawn = updateMaskDefinition(linesMask, {
+      rect: { x: 0.651234, y: 0.123456, w: 0.20001, h: 0.18009 },
+    });
+    expect(redrawn).toEqual({
+      id: "m2",
+      rect: { x: 0.6512, y: 0.1235, w: 0.2, h: 0.1801 },
+      role: "lines",
+      style: "blur",
+    });
+
+    // Switching to solid black sets solidVariant; switching back to sampled drops solidVariant.
+    const solidBlack = updateMaskDefinition(linesMask, { style: "solid", solidVariant: "black" });
+    expect(solidBlack?.solidVariant).toBe("black");
+    const backToAuto = updateMaskDefinition(solidBlack!, { style: "sampled" });
+    expect(backToAuto?.solidVariant).toBeUndefined();
   });
 });
