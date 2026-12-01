@@ -20,6 +20,7 @@ import {
 } from "../../platforms/webext/messaging.js";
 import { loadSettings, saveSettings } from "../../platforms/webext/storage.js";
 import {
+  bindExternalLink,
   bindTwoClickConfirm,
   copyTextToClipboard,
   type FillChoice,
@@ -167,9 +168,9 @@ export async function initPopupView(): Promise<void> {
     return;
   }
 
-  // Wire all external footer URLs strictly from src/config/links.ts
-  if (githubLink) githubLink.href = EXTERNAL_LINKS.githubRepo;
-  if (kofiLink) kofiLink.href = EXTERNAL_LINKS.kofi;
+  // Wire all external footer URLs strictly from src/config/links.ts (omitting any null links)
+  bindExternalLink(githubLink, EXTERNAL_LINKS.githubRepo);
+  bindExternalLink(kofiLink, EXTERNAL_LINKS.kofi);
 
   openOptionsHeaderBtn?.addEventListener("click", openExtensionOptions);
   unsupportedOptionsBtn?.addEventListener("click", openExtensionOptions);

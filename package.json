@@ -1,6 +1,6 @@
 {
   "name": "kibitz-block",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "Hide baked-in chess evaluation bars and engine spoilers on YouTube and Twitch locally, with zero telemetry.",
@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "node scripts/build.mjs",
+    "package": "node scripts/package-store.mjs",
     "label-fixtures": "node scripts/label-fixtures.mjs",
     "cv:bench": "node scripts/cv-bench.mjs"
   },

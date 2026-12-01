@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "KibitzBlock",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Hide baked-in chess evaluation bars and engine spoilers on YouTube and Twitch locally. Zero telemetry, zero network calls.",
   "icons": {
     "16": "icons/icon-16.png",

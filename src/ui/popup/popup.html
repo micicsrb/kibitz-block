@@ -11,7 +11,7 @@
     <div class="kb-popup">
       <header class="kb-header">
         <div class="kb-brand">
-          <img class="kb-logo" src="../icons/icon-32.png" width="20" height="20" alt="" />
+          <img class="kb-logo" src="../icons/icon-128.png" width="28" height="28" alt="" />
           <h1 class="kb-title">KibitzBlock</h1>
           <span
             id="kb-status-dot"
@@ -116,68 +116,69 @@
           </div>
         </section>
 
-        <section id="kb-toggles-section" class="kb-toggles" aria-label="Quick toggles">
-          <label
-            id="kb-autodetect-row"
-            for="kb-toggle-autodetect"
-            class="kb-toggle-cell"
-            title="Automatically detect vertical eval bars locally"
-          >
-            <input
-              id="kb-toggle-autodetect"
-              type="checkbox"
-              class="kb-checkbox"
-              aria-label="Auto-Detect: automatically find vertical eval bars"
-            />
-            <span>Auto-Detect</span>
-          </label>
-          <label
-            id="kb-guess-row"
-            for="kb-toggle-guess"
-            class="kb-toggle-cell"
-            title="Show 5-step Guess-the-Eval picker before revealing eval bars"
-          >
-            <input
-              id="kb-toggle-guess"
-              type="checkbox"
-              class="kb-checkbox"
-              aria-label="Guess the Eval: 5-step picker on eval peek"
-            />
-            <span>Guess the Eval</span>
-          </label>
-          <label
-            for="kb-toggle-streamer"
-            class="kb-toggle-cell"
-            title="Hide hover outlines, peek cursors, and overlay UI for OBS or coaching"
-          >
-            <input
-              id="kb-toggle-streamer"
-              type="checkbox"
-              class="kb-checkbox"
-              aria-label="Streamer Mode: hide outlines and peek UI"
-            />
-            <span>Streamer Mode</span>
-          </label>
-          <label
-            id="kb-yt-progress-row"
-            for="kb-toggle-yt-progress"
-            class="kb-toggle-cell"
-            title="Hide YouTube scrubber progress bar, chapters, and video duration"
-            hidden
-          >
-            <input
-              id="kb-toggle-yt-progress"
-              type="checkbox"
-              class="kb-checkbox"
-              aria-label="Hide Progress Bar: hide YouTube scrubber and duration"
-            />
-            <span>Hide Progress</span>
-          </label>
+        <section id="kb-toggles-section" class="kb-toggles-card" aria-label="Quick toggles">
+          <div class="kb-toggles-grid">
+            <label
+              id="kb-autodetect-row"
+              for="kb-toggle-autodetect"
+              class="kb-toggle-cell"
+              title="Automatically detect vertical eval bars locally"
+            >
+              <input
+                id="kb-toggle-autodetect"
+                type="checkbox"
+                class="kb-checkbox"
+                aria-label="Auto-Detect: automatically find vertical eval bars"
+              />
+              <span>Auto-Detect</span>
+            </label>
+            <label
+              id="kb-guess-row"
+              for="kb-toggle-guess"
+              class="kb-toggle-cell"
+              title="Show 5-step Guess-the-Eval picker before revealing eval bars"
+            >
+              <input
+                id="kb-toggle-guess"
+                type="checkbox"
+                class="kb-checkbox"
+                aria-label="Guess the Eval: 5-step picker on eval peek"
+              />
+              <span>Guess the Eval</span>
+            </label>
+            <label
+              for="kb-toggle-streamer"
+              class="kb-toggle-cell"
+              title="Hide hover outlines, peek cursors, and overlay UI for OBS or coaching"
+            >
+              <input
+                id="kb-toggle-streamer"
+                type="checkbox"
+                class="kb-checkbox"
+                aria-label="Streamer Mode: hide outlines and peek UI"
+              />
+              <span>Streamer Mode</span>
+            </label>
+            <label
+              id="kb-yt-progress-row"
+              for="kb-toggle-yt-progress"
+              class="kb-toggle-cell"
+              title="Hide YouTube scrubber progress bar, chapters, and video duration"
+              hidden
+            >
+              <input
+                id="kb-toggle-yt-progress"
+                type="checkbox"
+                class="kb-checkbox"
+                aria-label="Hide Progress Bar: hide YouTube scrubber and duration"
+              />
+              <span>Hide Progress</span>
+            </label>
+          </div>
+          <div id="kb-peek-hint" class="kb-peek-hint">
+            Press <kbd id="kb-peek-key-kbd">E</kbd> or click mask to peek
+          </div>
         </section>
-
-        <div id="kb-peek-hint" class="kb-peek-hint">
-          Press <kbd id="kb-peek-key-kbd">E</kbd> or click mask to peek
-        </div>
       </main>
 
       <footer class="kb-footer">
@@ -205,13 +206,13 @@
 
         <a
           id="kb-link-kofi"
-          class="kb-support-pill"
+          class="kb-support-btn"
           target="_blank"
           rel="noopener noreferrer"
           aria-label="Support KibitzBlock on Ko-fi"
         >
           <svg
-            class="kb-footer-icon"
+            class="kb-footer-icon kb-support-icon"
             viewBox="0 0 16 16"
             width="13"
             height="13"

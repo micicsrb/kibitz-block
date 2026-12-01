@@ -47,5 +47,8 @@ jobs:
           test -f dist/firefox/manifest.json
           test -f dist/firefox/content-main.js
 
+      - name: Package and verify deterministic store zips
+        run: npm run package
+
       - name: Verify graceful cv:bench exit without local fixtures
         run: npm run cv:bench

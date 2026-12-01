@@ -1,5 +1,5 @@
 /**
- * Native WebExtension API shim (`globalThis.browser ?? globalThis.chrome`) — zero polyfill deps.
+ * Native WebExtension API shim (`globalThis.browser ?? globalThis.chrome`), zero polyfill deps.
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  */
 
@@ -48,6 +48,7 @@ export interface ExtensionApi {
   runtime: {
     id?: string;
     getURL(path: string): string;
+    getManifest?: () => { version?: string; name?: string };
     openOptionsPage?: () => Promise<void> | void;
     sendMessage(message: unknown): Promise<unknown>;
     onMessage: {

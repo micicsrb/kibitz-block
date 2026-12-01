@@ -27,6 +27,7 @@ import type {
   PlatformId,
   UserSettings,
 } from "../../core/types.js";
+import { getExtApi } from "../../platforms/webext/api.js";
 import {
   clearAllCachedChannelRois,
   deleteChannelPreset,
@@ -41,6 +42,7 @@ import {
   SETTINGS_STORAGE_KEY,
 } from "../../platforms/webext/storage.js";
 import {
+  bindExternalLink,
   bindTwoClickConfirm,
   copyTextToClipboard,
   type DefaultFillChoice,
@@ -68,7 +70,10 @@ function summarizePresetMasks(preset: ChannelPreset): string {
 }
 
 export async function initOptionsView(): Promise<void> {
+  const versionBadgeEl = document.getElementById("kb-version-badge");
   const saveStatusEl = document.getElementById("kb-save-status");
+  const headerGithubLink = document.getElementById("opt-header-github") as HTMLAnchorElement | null;
+  const headerKofiLink = document.getElementById("opt-header-kofi") as HTMLAnchorElement | null;
   const enabledInput = document.getElementById("opt-enabled") as HTMLInputElement | null;
   const autoDetectRow = document.getElementById("opt-auto-detect-row");
   const autoDetectDesc = document.getElementById("opt-auto-detect-desc");
@@ -100,6 +105,9 @@ export async function initOptionsView(): Promise<void> {
   const importForm = document.getElementById("kb-import-form") as HTMLFormElement | null;
   const importSubmitBtn = document.getElementById("kb-import-submit") as HTMLButtonElement | null;
   const importCodeInput = document.getElementById("kb-import-code") as HTMLTextAreaElement | null;
+  const importOverrideDetails = document.getElementById(
+    "kb-import-override-details",
+  ) as HTMLDetailsElement | null;
   const importPlatformSelect = document.getElementById(
     "kb-import-platform",
   ) as HTMLSelectElement | null;
@@ -117,6 +125,7 @@ export async function initOptionsView(): Promise<void> {
 
   const githubLink = document.getElementById("opt-link-github") as HTMLAnchorElement | null;
   const issuesLink = document.getElementById("opt-link-issues") as HTMLAnchorElement | null;
+  const privacyLink = document.getElementById("opt-link-privacy") as HTMLAnchorElement | null;
   const kofiLink = document.getElementById("opt-link-kofi") as HTMLAnchorElement | null;
   const sponsorsLink = document.getElementById("opt-link-sponsors") as HTMLAnchorElement | null;
 
@@ -156,11 +165,26 @@ export async function initOptionsView(): Promise<void> {
     return;
   }
 
-  // Wire all external URLs strictly from src/config/links.ts
-  if (githubLink) githubLink.href = EXTERNAL_LINKS.githubRepo;
-  if (issuesLink) issuesLink.href = EXTERNAL_LINKS.issues;
-  if (kofiLink) kofiLink.href = EXTERNAL_LINKS.kofi;
-  if (sponsorsLink) sponsorsLink.href = EXTERNAL_LINKS.githubSponsors;
+  // Populate version badge dynamically from manifest.json (fallback to markup "v1.0.0")
+  if (versionBadgeEl) {
+    try {
+      const version = getExtApi().runtime.getManifest?.().version;
+      if (version) {
+        versionBadgeEl.textContent = `v${version}`;
+      }
+    } catch {
+      // Retain static fallback version text if manifest API is unavailable.
+    }
+  }
+
+  // Wire all external URLs strictly from src/config/links.ts (cleanly omitting any null links)
+  bindExternalLink(headerGithubLink, EXTERNAL_LINKS.githubRepo);
+  bindExternalLink(headerKofiLink, EXTERNAL_LINKS.kofi);
+  bindExternalLink(githubLink, EXTERNAL_LINKS.githubRepo);
+  bindExternalLink(issuesLink, EXTERNAL_LINKS.issues);
+  bindExternalLink(privacyLink, EXTERNAL_LINKS.privacyPolicy);
+  bindExternalLink(kofiLink, EXTERNAL_LINKS.kofi);
+  bindExternalLink(sponsorsLink, EXTERNAL_LINKS.githubSponsors);
 
   let settings: UserSettings = await loadSettings();
   let saveBannerTimer: number | null = null;
@@ -637,6 +661,9 @@ export async function initOptionsView(): Promise<void> {
 
     if (!preset) {
       clearPendingOverwrite();
+      if (importOverrideDetails) {
+        importOverrideDetails.open = true;
+      }
       importChannelInput.setAttribute("aria-invalid", "true");
       setImportMessage(
         "Share Code has no target channel. Enter a YouTube @handle or Twitch login above.",
@@ -678,6 +705,9 @@ export async function initOptionsView(): Promise<void> {
     importCodeInput.value = "";
     importChannelInput.value = "";
     importPlatformSelect.value = "";
+    if (importOverrideDetails) {
+      importOverrideDetails.open = false;
+    }
     importCodeInput.removeAttribute("aria-invalid");
     importChannelInput.removeAttribute("aria-invalid");
     setImportMessage(

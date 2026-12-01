@@ -1,5 +1,5 @@
 /*
- * KibitzBlock Options Page Styles (Stage 2).
+ * KibitzBlock Options Page Styles (v1.0.0 visual parity with Popup).
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  */
 
@@ -8,7 +8,9 @@
   --kb-bg: #0f131b;
   --kb-surface: #171d29;
   --kb-surface-2: #1f2737;
-  --kb-border: rgba(148, 163, 184, 0.22);
+  --kb-track: #0b0e15;
+  --kb-border: rgba(148, 163, 184, 0.16);
+  --kb-border-subtle: rgba(148, 163, 184, 0.11);
   --kb-text: #f1f5f9;
   --kb-muted: #94a3b8;
   --kb-accent: #3b82f6;
@@ -60,12 +62,29 @@ body {
 .kb-brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 13px;
+}
+
+.kb-brand-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kb-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .kb-logo {
   display: block;
-  border-radius: 7px;
+  width: 42px;
+  height: 42px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 0;
 }
 
 .kb-title {
@@ -73,19 +92,99 @@ body {
   font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.kb-version-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--kb-surface);
+  border: 1px solid var(--kb-border);
+  color: var(--kb-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
 }
 
 .kb-subtitle {
-  margin: 2px 0 0;
+  margin: 0;
   font-size: 13px;
   color: var(--kb-muted);
 }
 
 .kb-save-status {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--kb-ok);
-  min-height: 18px;
+  min-height: 16px;
+}
+
+.kb-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.kb-link-icon {
+  display: block;
+  flex-shrink: 0;
+}
+
+.kb-header-github {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--kb-border);
+  background: var(--kb-surface);
+  color: var(--kb-muted);
+  font-size: 12px;
+  font-weight: 550;
+  text-decoration: none;
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.kb-header-github:hover {
+  color: var(--kb-text);
+  background: var(--kb-surface-2);
+}
+
+.kb-support-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  color: #fcd34d;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.kb-support-icon {
+  color: #fbbf24;
+}
+
+.kb-support-btn:hover {
+  background: rgba(245, 158, 11, 0.17);
+  border-color: rgba(245, 158, 11, 0.42);
+  color: #fde68a;
+}
+
+.kb-header-github[hidden],
+.kb-support-btn[hidden],
+.kb-btn[hidden] {
+  display: none;
 }
 
 .kb-main {
@@ -389,10 +488,69 @@ body {
   border-color: #ef4444;
 }
 
+.kb-disclosure {
+  border-radius: 8px;
+  border: 1px solid var(--kb-border-subtle);
+  background: rgba(11, 14, 21, 0.55);
+  padding: 0 12px;
+}
+
+.kb-disclosure-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 0;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--kb-muted);
+  cursor: pointer;
+  user-select: none;
+  transition: color 120ms ease;
+}
+
+.kb-disclosure-summary::-webkit-details-marker {
+  display: none;
+}
+
+.kb-disclosure-summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin-inline-start: 2px;
+  flex-shrink: 0;
+  border-right: 1.6px solid currentColor;
+  border-bottom: 1.6px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.kb-disclosure[open] > .kb-disclosure-summary {
+  color: var(--kb-text);
+}
+
+.kb-disclosure[open] > .kb-disclosure-summary::before {
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.kb-disclosure-summary:hover {
+  color: var(--kb-text);
+}
+
+.kb-disclosure::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+.kb-disclosure:not([open])::details-content {
+  block-size: 0;
+}
+
 .kb-import-override {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
+  padding: 2px 0 12px;
 }
 
 .kb-import-actions {
@@ -482,7 +640,7 @@ body {
   font-weight: 700;
   text-transform: uppercase;
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: 5px;
   background: rgba(59, 130, 246, 0.18);
   color: #93c5fd;
 }
@@ -497,7 +655,7 @@ body {
   font-weight: 700;
   text-transform: uppercase;
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: 5px;
 }
 
 .kb-rule-pill--allow {
@@ -539,13 +697,13 @@ body {
   justify-content: center;
   min-height: 34px;
   padding: 6px 12px;
-  border-radius: 7px;
+  border-radius: 8px;
   font: inherit;
   font-size: 13px;
   font-weight: 600;
   text-decoration: none;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
 .kb-btn--primary {
@@ -609,13 +767,37 @@ body {
 .kb-about-text {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
+}
+
+.kb-about-text .kb-card-title {
+  margin-bottom: 2px;
+}
+
+.kb-about-line {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--kb-muted);
 }
 
 .kb-about-links {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.kb-about-link {
+  gap: 7px;
+  min-height: 32px;
+  padding: 5px 11px;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--kb-muted);
+}
+
+.kb-about-link:hover {
+  color: var(--kb-text);
 }
 
 code {
@@ -626,7 +808,7 @@ code {
   background: var(--kb-bg);
 }
 
-:is(button, a, input, select, textarea):focus-visible {
+:is(button, a, input, select, textarea, summary):focus-visible {
   outline: 2px solid #60a5fa;
   outline-offset: 2px;
 }
@@ -651,8 +833,22 @@ code {
   }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .kb-disclosure-summary::before {
+    transition: transform 160ms ease;
+  }
+
+  .kb-disclosure::details-content {
+    transition: block-size 180ms ease, content-visibility 180ms ease;
+    transition-behavior: allow-discrete;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .kb-btn {
+  .kb-btn,
+  .kb-header-github,
+  .kb-support-btn,
+  .kb-disclosure-summary {
     transition: none;
   }
 }

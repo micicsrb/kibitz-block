@@ -58,7 +58,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px 9px;
+  padding: 9px 12px;
   border-bottom: 1px solid var(--kb-border-subtle);
   background: var(--kb-bg);
 }
@@ -106,19 +106,23 @@ body {
 .kb-brand {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
 
 .kb-logo {
   display: block;
-  border-radius: 4px;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 0;
 }
 
 .kb-title {
   margin: 0;
-  font-size: 14px;
+  font-size: 14.5px;
   font-weight: 650;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
 }
 
 /* Subtle 8 px Header Status Dot */
@@ -157,15 +161,16 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 26px;
-  min-height: 26px;
+  min-width: 28px;
+  min-height: 28px;
   padding: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   border: 1px solid var(--kb-border);
   background: var(--kb-surface);
   color: var(--kb-muted);
   font-size: 13px;
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
 .kb-icon-btn:hover {
@@ -212,8 +217,9 @@ body {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.03em;
+  line-height: 1.3;
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: 5px;
   background: rgba(59, 130, 246, 0.16);
   color: #93c5fd;
   border: 1px solid rgba(59, 130, 246, 0.26);
@@ -365,8 +371,9 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 7px;
-  padding: 6px 10px;
+  min-height: 30px;
+  border-radius: 8px;
+  padding: 5px 10px;
   font: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -404,7 +411,7 @@ body {
   background: var(--kb-track);
   color: var(--kb-text);
   font-size: 11.5px;
-  padding: 6px 9px;
+  padding: 5px 10px;
 }
 
 .kb-btn--secondary:not(:disabled):hover {
@@ -412,12 +419,12 @@ body {
 }
 
 .kb-btn--ghost-danger {
-  border: 1px solid transparent;
-  background: transparent;
+  border: 1px solid var(--kb-border-subtle);
+  background: rgba(148, 163, 184, 0.04);
   color: var(--kb-muted);
   font-size: 11.5px;
   font-weight: 550;
-  padding: 6px 9px;
+  padding: 5px 10px;
 }
 
 .kb-btn--ghost-danger:not(:disabled):hover,
@@ -524,11 +531,12 @@ body {
 .kb-mask-badge {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
-  border-radius: 999px;
+  padding: 1px 5px;
+  border-radius: 5px;
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.03em;
+  line-height: 1.3;
   text-transform: uppercase;
   white-space: nowrap;
 }
@@ -590,19 +598,25 @@ body {
   flex: 1;
 }
 
-/* Compact 2x2 Quick Toggles Grid with Generous Vertical Breathing Room */
-.kb-toggles {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 10px 10px;
+/* Compact 2x2 Quick Toggles Card with Tucked Peek Hint */
+.kb-toggles-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
   padding: 10px 11px;
   background: var(--kb-surface);
   border: 1px solid var(--kb-border);
   border-radius: 9px;
 }
 
-.kb-toggles[hidden] {
+.kb-toggles-card[hidden] {
   display: none;
+}
+
+.kb-toggles-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px 10px;
 }
 
 .kb-toggle-cell {
@@ -648,7 +662,8 @@ body {
   font-size: 10.5px;
   color: var(--kb-muted);
   text-align: center;
-  padding: 1px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--kb-border-subtle);
 }
 
 .kb-peek-hint[hidden] {
@@ -662,7 +677,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 12px;
+  padding: 8px 12px;
   border-top: 1px solid var(--kb-border-subtle);
   background: var(--kb-bg);
 }
@@ -675,9 +690,10 @@ body {
 .kb-footer-github {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 6px;
-  border-radius: 6px;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
   color: var(--kb-muted);
   font-size: 11.5px;
   font-weight: 550;
@@ -685,30 +701,40 @@ body {
   transition: color 120ms ease, background-color 120ms ease;
 }
 
+.kb-footer-github[hidden],
+.kb-support-btn[hidden] {
+  display: none;
+}
+
 .kb-footer-github:hover {
   color: var(--kb-text);
   background: rgba(148, 163, 184, 0.12);
 }
 
-.kb-support-pill {
+.kb-support-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: rgba(251, 146, 60, 0.11);
-  border: 1px solid rgba(251, 146, 60, 0.34);
-  color: #fdba74;
-  font-size: 11px;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  color: #fcd34d;
+  font-size: 11.5px;
   font-weight: 600;
   text-decoration: none;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
-.kb-support-pill:hover {
-  background: rgba(251, 146, 60, 0.2);
-  border-color: rgba(251, 146, 60, 0.54);
-  color: #fed7aa;
+.kb-support-icon {
+  color: #fbbf24;
+}
+
+.kb-support-btn:hover {
+  background: rgba(245, 158, 11, 0.17);
+  border-color: rgba(245, 158, 11, 0.42);
+  color: #fde68a;
 }
 
 .kb-btn:focus-visible,
@@ -717,7 +743,7 @@ body {
 .kb-mask-action:focus-visible,
 .kb-checkbox:focus-visible,
 .kb-footer-github:focus-visible,
-.kb-support-pill:focus-visible {
+.kb-support-btn:focus-visible {
   outline: 2px solid #60a5fa;
   outline-offset: 2px;
 }
@@ -728,7 +754,7 @@ kbd {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 10px;
   color: var(--kb-text);
-  background: var(--kb-surface);
+  background: var(--kb-track);
   border: 1px solid var(--kb-border);
   border-radius: 4px;
 }
@@ -748,11 +774,12 @@ kbd {
 
 @media (prefers-reduced-motion: reduce) {
   .kb-btn,
+  .kb-icon-btn,
   .kb-status-dot,
   .kb-seg-option,
   .kb-mask-item,
   .kb-footer-github,
-  .kb-support-pill {
+  .kb-support-btn {
     transition: none;
   }
 }

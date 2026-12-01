@@ -152,3 +152,18 @@ export function bindTwoClickConfirm(
     isArmed: () => armed,
   };
 }
+
+/**
+ * Bind an external link element from EXTERNAL_LINKS, or cleanly remove it when url is null.
+ */
+export function bindExternalLink(el: HTMLAnchorElement | null, url: string | null): void {
+  if (!el) return;
+  if (url) {
+    el.href = url;
+    el.hidden = false;
+  } else {
+    el.removeAttribute("href");
+    el.hidden = true;
+    el.remove();
+  }
+}

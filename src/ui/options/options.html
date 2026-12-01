@@ -11,13 +11,60 @@
     <div class="kb-page">
       <header class="kb-page-header">
         <div class="kb-brand">
-          <img src="../icons/icon-48.png" width="32" height="32" alt="" class="kb-logo" />
-          <div>
-            <h1 class="kb-title">KibitzBlock Settings</h1>
-            <p class="kb-subtitle">Local chess eval and engine spoiler shield for YouTube and Twitch</p>
+          <img src="../icons/icon-128.png" width="42" height="42" alt="" class="kb-logo" />
+          <div class="kb-brand-copy">
+            <div class="kb-title-row">
+              <h1 class="kb-title">KibitzBlock</h1>
+              <span id="kb-version-badge" class="kb-version-badge">v1.0.0</span>
+              <span id="kb-save-status" class="kb-save-status" role="status" aria-live="polite"></span>
+            </div>
+            <p class="kb-subtitle">Local chess eval and spoiler shield for YouTube &amp; Twitch</p>
           </div>
         </div>
-        <span id="kb-save-status" class="kb-save-status" role="status" aria-live="polite"></span>
+        <nav class="kb-header-actions" aria-label="Project and support links">
+          <a
+            id="opt-header-github"
+            class="kb-header-github"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Open KibitzBlock on GitHub"
+          >
+            <svg
+              class="kb-link-icon"
+              viewBox="0 0 16 16"
+              width="14"
+              height="14"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <path
+                d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"
+              />
+            </svg>
+            <span>GitHub</span>
+          </a>
+          <a
+            id="opt-header-kofi"
+            class="kb-support-btn"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Support KibitzBlock on Ko-fi"
+          >
+            <svg
+              class="kb-link-icon kb-support-icon"
+              viewBox="0 0 16 16"
+              width="13"
+              height="13"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <path
+                d="M8 14.25s-5.5-3.35-5.5-7.45A3.3 3.3 0 015.8 3.5c1.05 0 1.82.55 2.2 1.28.38-.73 1.15-1.28 2.2-1.28a3.3 3.3 0 013.3 3.3c0 4.1-5.5 7.45-5.5 7.45z"
+              />
+            </svg>
+            <span>Support</span>
+          </a>
+        </nav>
       </header>
 
       <main class="kb-main">
@@ -227,29 +274,32 @@
               ></textarea>
             </div>
 
-            <div class="kb-import-override">
-              <div class="kb-form-field">
-                <label for="kb-import-platform" class="kb-field-label">Target Platform (optional override)</label>
-                <select id="kb-import-platform" name="targetPlatform" class="kb-select">
-                  <option value="">Use Share Code default</option>
-                  <option value="youtube">YouTube</option>
-                  <option value="twitch">Twitch</option>
-                </select>
+            <details id="kb-import-override-details" class="kb-disclosure">
+              <summary class="kb-disclosure-summary">Override target channel (optional)</summary>
+              <div class="kb-import-override">
+                <div class="kb-form-field">
+                  <label for="kb-import-platform" class="kb-field-label">Target Platform</label>
+                  <select id="kb-import-platform" name="targetPlatform" class="kb-select">
+                    <option value="">Use Share Code default</option>
+                    <option value="youtube">YouTube</option>
+                    <option value="twitch">Twitch</option>
+                  </select>
+                </div>
+                <div class="kb-form-field">
+                  <label for="kb-import-channel" class="kb-field-label">Target Channel</label>
+                  <input
+                    id="kb-import-channel"
+                    name="targetChannel"
+                    type="text"
+                    class="kb-input"
+                    placeholder="@gothamchess or gmhikaru"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                  />
+                </div>
               </div>
-              <div class="kb-form-field">
-                <label for="kb-import-channel" class="kb-field-label">Target Channel (optional override)</label>
-                <input
-                  id="kb-import-channel"
-                  name="targetChannel"
-                  type="text"
-                  class="kb-input"
-                  placeholder="@gothamchess or gmhikaru"
-                  autocorrect="off"
-                  autocapitalize="none"
-                  spellcheck="false"
-                />
-              </div>
-            </div>
+            </details>
 
             <div class="kb-import-actions">
               <button id="kb-import-submit" type="submit" class="kb-btn kb-btn--primary">Import Preset</button>
@@ -311,17 +361,49 @@
 
       <footer class="kb-card kb-about-card">
         <div class="kb-about-text">
-          <h2 class="kb-card-title">Open Source &amp; Privacy</h2>
-          <p class="kb-hint">
-            KibitzBlock runs 100% locally with zero telemetry and zero network calls.
-            Free and open source under GNU GPLv3. Copyright (C) 2026 micicsrb and KibitzBlock contributors.
-          </p>
+          <h2 class="kb-card-title">About &amp; Privacy</h2>
+          <p class="kb-about-line">Runs 100% locally with zero telemetry or network calls.</p>
+          <p class="kb-about-line">GNU GPLv3 · © 2026 micicsrb and KibitzBlock contributors</p>
         </div>
         <nav class="kb-about-links" aria-label="External project and support links">
-          <a id="opt-link-github" class="kb-btn kb-btn--secondary" target="_blank" rel="noopener noreferrer">GitHub</a>
-          <a id="opt-link-issues" class="kb-btn kb-btn--secondary" target="_blank" rel="noopener noreferrer">Report Issue</a>
-          <a id="opt-link-kofi" class="kb-btn kb-btn--secondary" target="_blank" rel="noopener noreferrer">Support on Ko-fi</a>
-          <a id="opt-link-sponsors" class="kb-btn kb-btn--secondary" target="_blank" rel="noopener noreferrer">GitHub Sponsors</a>
+          <a id="opt-link-github" class="kb-btn kb-btn--secondary kb-about-link" target="_blank" rel="noopener noreferrer">
+            <svg class="kb-link-icon" viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+              <path
+                d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"
+              />
+            </svg>
+            <span>GitHub</span>
+          </a>
+          <a id="opt-link-issues" class="kb-btn kb-btn--secondary kb-about-link" target="_blank" rel="noopener noreferrer">
+            <svg class="kb-link-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <circle cx="8" cy="8" r="6" />
+              <circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none" />
+            </svg>
+            <span>Report Issue</span>
+          </a>
+          <a id="opt-link-privacy" class="kb-btn kb-btn--secondary kb-about-link" target="_blank" rel="noopener noreferrer">
+            <svg class="kb-link-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 1.75L3 3.75v3.8c0 3.25 2.15 5.6 5 6.7 2.85-1.1 5-3.45 5-6.7v-3.8L8 1.75z" />
+              <path d="M5.75 8.1l1.55 1.55 3-3.1" />
+            </svg>
+            <span>Privacy Policy</span>
+          </a>
+          <a id="opt-link-kofi" class="kb-btn kb-btn--secondary kb-about-link" target="_blank" rel="noopener noreferrer">
+            <svg class="kb-link-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true">
+              <path
+                d="M8 14.25s-5.5-3.35-5.5-7.45A3.3 3.3 0 015.8 3.5c1.05 0 1.82.55 2.2 1.28.38-.73 1.15-1.28 2.2-1.28a3.3 3.3 0 013.3 3.3c0 4.1-5.5 7.45-5.5 7.45z"
+              />
+            </svg>
+            <span>Support on Ko-fi</span>
+          </a>
+          <a id="opt-link-sponsors" class="kb-btn kb-btn--secondary kb-about-link" target="_blank" rel="noopener noreferrer" hidden>
+            <svg class="kb-link-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true">
+              <path
+                d="M8 14.25s-5.5-3.35-5.5-7.45A3.3 3.3 0 015.8 3.5c1.05 0 1.82.55 2.2 1.28.38-.73 1.15-1.28 2.2-1.28a3.3 3.3 0 013.3 3.3c0 4.1-5.5 7.45-5.5 7.45z"
+              />
+            </svg>
+            <span>GitHub Sponsors</span>
+          </a>
         </nav>
       </footer>
     </div>

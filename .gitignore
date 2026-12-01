@@ -4,6 +4,7 @@ node_modules/
 # Build & Store Artifacts
 dist/
 build/
+release/
 artifacts/
 web-ext-artifacts/
 *.zip
