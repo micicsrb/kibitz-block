@@ -107,6 +107,7 @@ export class VideoObserver {
 
     video.addEventListener("loadedmetadata", this.handleVideoReady);
     video.addEventListener("loadeddata", this.handleVideoReady);
+    video.addEventListener("canplay", this.handleVideoReady);
     video.addEventListener("resize", this.handleVideoGeometryEvent);
     video.addEventListener("play", this.handleVideoPlay);
     video.addEventListener("playing", this.handleVideoPlaying);
@@ -210,6 +211,7 @@ export class VideoObserver {
     if (this.video) {
       this.video.removeEventListener("loadedmetadata", this.handleVideoReady);
       this.video.removeEventListener("loadeddata", this.handleVideoReady);
+      this.video.removeEventListener("canplay", this.handleVideoReady);
       this.video.removeEventListener("resize", this.handleVideoGeometryEvent);
       this.video.removeEventListener("play", this.handleVideoPlay);
       this.video.removeEventListener("playing", this.handleVideoPlaying);
@@ -263,7 +265,7 @@ export class VideoObserver {
   private handleVideoReady = (): void => {
     if (!this.video) return;
     this.scheduleGeometryUpdate();
-    if (this.video.videoWidth > 0 && this.video.videoHeight > 0) {
+    if (this.video.readyState >= 2 && this.video.videoWidth > 0 && this.video.videoHeight > 0) {
       this.callbacks.onVideoReady(this.video);
     }
   };

@@ -4,7 +4,11 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { computeRectIou, detectEvalBars } from "../src/core/cv/eval-detector.js";
+import {
+  areEvalBarsHorizontallyProximate,
+  computeRectIou,
+  detectEvalBars,
+} from "../src/core/cv/eval-detector.js";
 import {
   addDeterministicNoise,
   createFrame,
@@ -692,6 +696,118 @@ describe("detectEvalBars (synthetic CV regression suite)", () => {
     expect(dets[0]!.boardSide).toBe("right");
     expect(dets[0]!.kind).toBe("bimodal");
     expect(computeRectIou(dets[0]!.rect, gt)).toBeGreaterThanOrEqual(0.85);
+  });
+
+  it("collapses an eval bar plus an adjacent thin non-overlapping slit (IoU = 0) and opposite-side strip on the same board to one winning mask", () => {
+    const frame = createFrame(480, 270, [24, 26, 32]);
+    const boardX = 148;
+    const boardY = 26;
+    const boardSize = 208;
+    drawChessboard(frame, {
+      x: boardX,
+      y: boardY,
+      size: boardSize,
+      lightSquare: [238, 238, 210],
+      darkSquare: [118, 150, 86],
+      withPieces: true,
+    });
+
+    // Real bimodal eval bar left of board.
+    const gt = drawEvalBar(frame, {
+      x: boardX - 12,
+      y: boardY,
+      width: 10,
+      height: boardSize,
+      topColor: [58, 56, 54],
+      bottomColor: [252, 252, 252],
+      splitFrac: 0.45,
+      scoreTextAt: "bottom",
+    });
+
+    // Adjacent non-overlapping thin slit (IoU = 0) sitting 4 px outside the real bar.
+    const slitRect = drawEvalBar(frame, {
+      x: boardX - 21,
+      y: boardY,
+      width: 5,
+      height: boardSize,
+      topColor: [248, 248, 248],
+      bottomColor: [248, 248, 248],
+      splitFrac: 1,
+    });
+    expect(computeRectIou(gt, slitRect)).toBe(0);
+    expect(areEvalBarsHorizontallyProximate(gt, slitRect)).toBe(true);
+    // Low vertical overlap (< 0.45) in the same column is not treated as horizontally proximate.
+    expect(
+      areEvalBarsHorizontallyProximate(gt, { x: slitRect.x, y: 0.82, w: slitRect.w, h: 0.16 }),
+    ).toBe(false);
+
+    // Opposite-side uniform white strip anchored to the same chessboard (per-board single-bar cap).
+    drawEvalBar(frame, {
+      x: boardX + boardSize + 2,
+      y: boardY,
+      width: 6,
+      height: boardSize,
+      topColor: [246, 246, 246],
+      bottomColor: [246, 246, 246],
+      splitFrac: 1,
+    });
+
+    const dets = detectEvalBars(frame);
+    expect(dets).toHaveLength(1);
+    expect(dets[0]!.boardSide).toBe("right");
+    expect(dets[0]!.kind).toBe("bimodal");
+    expect(computeRectIou(dets[0]!.rect, gt)).toBeGreaterThanOrEqual(0.85);
+  });
+
+  it("preserves two legitimate side-by-side multi-board eval bars on the same frame", () => {
+    const frame = createFrame(480, 270, [20, 22, 28]);
+    const boardY = 44;
+    const boardSize = 176;
+
+    // Left board + eval bar
+    drawChessboard(frame, {
+      x: 32,
+      y: boardY,
+      size: boardSize,
+      lightSquare: [238, 238, 210],
+      darkSquare: [118, 150, 86],
+      withPieces: true,
+    });
+    const gtLeft = drawEvalBar(frame, {
+      x: 20,
+      y: boardY,
+      width: 9,
+      height: boardSize,
+      topColor: [56, 54, 52],
+      bottomColor: [250, 250, 250],
+      splitFrac: 0.4,
+    });
+
+    // Right board + eval bar separated by a full board width
+    drawChessboard(frame, {
+      x: 268,
+      y: boardY,
+      size: boardSize,
+      lightSquare: [240, 217, 181],
+      darkSquare: [181, 136, 99],
+      withPieces: true,
+    });
+    const gtRight = drawEvalBar(frame, {
+      x: 256,
+      y: boardY,
+      width: 9,
+      height: boardSize,
+      topColor: [56, 54, 52],
+      bottomColor: [250, 250, 250],
+      splitFrac: 0.62,
+    });
+
+    expect(areEvalBarsHorizontallyProximate(gtLeft, gtRight)).toBe(false);
+
+    const dets = detectEvalBars(frame);
+    expect(dets).toHaveLength(2);
+    expect(Math.max(...dets.map((d) => computeRectIou(d.rect, gtLeft)))).toBeGreaterThanOrEqual(0.85);
+    expect(Math.max(...dets.map((d) => computeRectIou(d.rect, gtRight)))).toBeGreaterThanOrEqual(0.85);
   });
 
   it("handles degenerate or tiny frame buffers safely", () => {

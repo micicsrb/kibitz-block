@@ -1,4 +1,4 @@
-# KibitzBlock v1.0.0 Store Listing & Review Metadata
+# KibitzBlock v1.0.1 Store Listing & Review Metadata
 
 Ready-to-paste copy and reviewer metadata for the Chrome Web Store and Mozilla Add-ons (AMO).
 
@@ -50,7 +50,7 @@ OPEN SOURCE & SUPPORT
 Source code and issue tracker: https://github.com/micicsrb/kibitz-block
 Report a bug: https://github.com/micicsrb/kibitz-block/issues
 
-Version 1.0.0: Initial public release with local auto-detection, Click-to-Snap masks, Guess the Eval, Streamer Mode, YouTube progress-bar shield, channel rules, and KB1: Share Codes.
+Version 1.0.1: Fixed Firefox content-script pixel readback on YouTube and Twitch, improved exact manual box drawing with optional Auto-crop, disabled pixel-dependent controls on protected/shielded streams without altering saved settings, refined manual-only Clear and in-memory HUD preferences, and prevented adjacent thin-slit duplicate auto masks.
 ```
 
 ---
@@ -94,7 +94,7 @@ KibitzBlock bundles TypeScript into readable, unminified JavaScript (`minify: fa
 
 ### Exact Reproduction Steps
 
-1. Extract `kibitz-block-v1.0.0-source.zip` into a clean directory.
+1. Extract `kibitz-block-v1.0.1-source.zip` into a clean directory.
 2. Install locked devDependencies:
    ```bash
    npm ci
@@ -103,8 +103,8 @@ KibitzBlock bundles TypeScript into readable, unminified JavaScript (`minify: fa
    ```bash
    npm run build
    ```
-4. The Firefox extension bundle is emitted to `dist/firefox/` and matches the contents of the submitted `kibitz-block-v1.0.0-firefox.zip` file-for-file.
-5. *(Optional)* Run `npm run typecheck`, `npm test`, or `npm run package` to verify types, automated tests, and deterministic `.zip` packaging (`release/kibitz-block-v1.0.0-firefox.zip`).
+4. The Firefox extension bundle is emitted to `dist/firefox/` and matches the contents of the submitted `kibitz-block-v1.0.1-firefox.zip` file-for-file.
+5. *(Optional)* Run `npm run typecheck`, `npm test`, or `npm run package` to verify types, automated tests, and deterministic `.zip` packaging (`release/kibitz-block-v1.0.1-firefox.zip`).
 
 ### Firefox Manifest Notes
 

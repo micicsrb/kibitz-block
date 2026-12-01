@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import type { EvalBarDetection } from "../src/core/cv/eval-detector.js";
+import { computeRectIou, type EvalBarDetection } from "../src/core/cv/eval-detector.js";
 import { TemporalEvalTracker } from "../src/core/cv/temporal.js";
 
 function makeDet(
@@ -190,5 +190,47 @@ describe("TemporalEvalTracker", () => {
     const seekBack = tracker.update([bar]);
     expect(seekBack.phase).toBe("locked");
     expect(seekBack.activeBars).toHaveLength(1);
+  });
+
+  it("suppresses an adjacent non-overlapping thin slit (IoU = 0) next to an active or candidate eval bar", () => {
+    const tracker = new TemporalEvalTracker({ lockTicks: 2, hideAfterMissedTicks: 2 });
+    const realBar = makeDet(0.145, 0.1, 0.02, 0.78, "right", "bimodal", 0.94);
+    // Non-overlapping thin margin slit 0.005 left of realBar (IoU = 0, gapX = 0.005 <= 0.06).
+    const adjacentSlit = makeDet(0.132, 0.1, 0.008, 0.78, "right", "uniform", 0.68);
+    // Opposite-side slit 0.004 right of realBar (IoU = 0, different boardSide).
+    const oppositeSideSlit = makeDet(0.169, 0.12, 0.006, 0.72, "left", "uniform", 0.66);
+
+    expect(computeRectIou(realBar.rect, adjacentSlit.rect)).toBe(0);
+    expect(computeRectIou(realBar.rect, oppositeSideSlit.rect)).toBe(0);
+
+    // Even if the weaker slit appears first in the detections array, only realBar tracks & locks.
+    const t1 = tracker.update([adjacentSlit, realBar]);
+    expect(t1.phase).toBe("candidate");
+    expect(t1.candidateCount).toBe(1);
+
+    const t2 = tracker.update([adjacentSlit, realBar, oppositeSideSlit]);
+    expect(t2.phase).toBe("locked");
+    expect(t2.activeBars).toHaveLength(1);
+    expect(t2.candidateCount).toBe(0);
+    expect(t2.activeBars[0]!.rect).toEqual(realBar.rect);
+
+    // On a momentary missed tick for realBar (still locked), an adjacent slit MUST NOT spawn a 2nd track.
+    const t3 = tracker.update([adjacentSlit, oppositeSideSlit]);
+    expect(t3.phase).toBe("locked");
+    expect(t3.activeBars).toHaveLength(1);
+    expect(t3.candidateCount).toBe(0);
+    expect(t3.activeBars[0]!.rect).toEqual(realBar.rect);
+  });
+
+  it("keeps two legitimate side-by-side multi-board eval bars active simultaneously", () => {
+    const tracker = new TemporalEvalTracker({ lockTicks: 2, hideAfterMissedTicks: 2 });
+    const leftBoardBar = makeDet(0.042, 0.15, 0.019, 0.66, "right", "bimodal", 0.92);
+    const rightBoardBar = makeDet(0.533, 0.15, 0.019, 0.66, "right", "bimodal", 0.91);
+
+    tracker.update([leftBoardBar, rightBoardBar]);
+    const locked = tracker.update([leftBoardBar, rightBoardBar]);
+    expect(locked.phase).toBe("locked");
+    expect(locked.activeBars).toHaveLength(2);
+    expect(locked.activeBars.map((b) => b.rect)).toEqual([leftBoardBar.rect, rightBoardBar.rect]);
   });
 });

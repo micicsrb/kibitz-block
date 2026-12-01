@@ -490,6 +490,54 @@ const OVERLAY_STYLES = `
   cursor: not-allowed;
 }
 
+.kb-hud-toggle-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: #0f131c;
+  color: #94a3b8;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.kb-hud-toggle-btn::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(148, 163, 184, 0.48);
+  flex-shrink: 0;
+}
+
+.kb-hud-toggle-btn:not(:disabled):not([aria-pressed="true"]):hover {
+  color: #e2e8f0;
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.kb-hud-toggle-btn[aria-pressed="true"] {
+  background: #2563eb;
+  border-color: #60a5fa;
+  color: #ffffff;
+}
+
+.kb-hud-toggle-btn[aria-pressed="true"]::before {
+  background: #ffffff;
+}
+
+.kb-hud-toggle-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
 .kb-hud-cancel {
   appearance: none;
   display: inline-flex;
@@ -624,6 +672,7 @@ const OVERLAY_STYLES = `
 .kb-hud-grip:focus-visible,
 .kb-hud-collapse:focus-visible,
 .kb-hud-seg-btn:focus-visible,
+.kb-hud-toggle-btn:focus-visible,
 .kb-hud-cancel:focus-visible,
 .kb-toast-close:focus-visible,
 .kb-guess-btn:focus-visible,
@@ -635,6 +684,7 @@ const OVERLAY_STYLES = `
 @media (prefers-reduced-motion: reduce) {
   .kb-mask,
   .kb-hud,
+  .kb-hud-toggle-btn,
   .kb-toast,
   .kb-grade-ring,
   .kb-grade-badge,

@@ -16,6 +16,7 @@ import type {
   RimFillResult,
   UserSettings,
 } from "../../core/types.js";
+import { copyPixelsIntoImageData } from "../../platforms/dom/canvas-backend.js";
 
 const PROXIMITY_RADIUS_PX = 28;
 const HOVER_EXIT_GRACE_PX = 4;
@@ -503,7 +504,7 @@ export class MaskLayer {
       const ctx = canvas.getContext("2d");
       if (ctx) {
         const imgData = ctx.createImageData(result.stripWidth, result.stripHeight);
-        imgData.data.set(result.strip);
+        copyPixelsIntoImageData(imgData.data, result.strip);
         ctx.putImageData(imgData, 0, 0);
         entry.el.style.backgroundColor = `rgb(${result.color.r}, ${result.color.g}, ${result.color.b})`;
         entry.lastRimColor = result.color;
