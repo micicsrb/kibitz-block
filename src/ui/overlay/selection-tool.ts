@@ -31,7 +31,7 @@ import {
 } from "../shared/ui-helpers.js";
 
 export type SelectionSaveScope = "channel" | "video";
-export type ReplaceMaskScope = "channel" | "session" | "auto";
+export type ReplaceMaskScope = "channel" | "session";
 
 export interface SelectionCommit {
   rect: NormalizedRect;
@@ -39,7 +39,9 @@ export interface SelectionCommit {
   role: MaskRole;
   style: MaskFillStyle;
   solidVariant?: SolidColorVariant;
-  /** Present when redrawing an existing mask's bounds in-place or pinning an auto mask. */
+  /** Whether drag auto-crop was enabled when committing. */
+  autoCropDrag?: boolean;
+  /** Present when redrawing an existing manual mask's bounds in-place. */
   replaceMaskId?: string;
   replaceScope?: ReplaceMaskScope;
 }
@@ -50,7 +52,11 @@ export interface SelectionStartOptions {
   role?: MaskRole;
   style?: MaskFillStyle;
   solidVariant?: SolidColorVariant;
+  /** Optional preferred save scope for new masks ("channel" | "video"). */
+  scope?: SelectionSaveScope;
   forceVideoScope?: boolean;
+  /** Optional initial state for drag auto-crop (defaults to false: exact drag). */
+  autoCropDrag?: boolean;
   replaceMaskId?: string;
   replaceScope?: ReplaceMaskScope;
 }
@@ -83,12 +89,14 @@ export class SelectionTool {
   private fillButtons: Record<FillChoice, HTMLButtonElement>;
   private channelBtn: HTMLButtonElement;
   private videoBtn: HTMLButtonElement;
+  private autoCropBtn: HTMLButtonElement;
   private cancelBtn: HTMLButtonElement;
   private collapseBtn: HTMLButtonElement;
   private hintEl: HTMLDivElement;
 
   private active = false;
   private canvasDegraded = false;
+  private autoCropDrag = false;
   private saveScope: SelectionSaveScope = "channel";
   private selectedRole: UiRole = "eval";
   private selectedFill: FillChoice = "auto";
@@ -183,7 +191,25 @@ export class SelectionTool {
     this.videoBtn = this.createSegButton("Video", "Save mask for this video only");
     scopeGroup.append(this.channelBtn, this.videoBtn);
 
-    this.controlsWrap.append(this.redrawTag, roleGroup, styleGroup, scopeGroup);
+    // Compact opt-in toggle for auto-fitting dragged boxes to high-contrast edges (default OFF).
+    this.autoCropBtn = document.createElement("button");
+    this.autoCropBtn.type = "button";
+    this.autoCropBtn.className = "kb-hud-toggle-btn";
+    this.autoCropBtn.textContent = "Auto-crop";
+    this.autoCropBtn.setAttribute("aria-pressed", "false");
+    this.autoCropBtn.setAttribute(
+      "aria-label",
+      "Auto-crop dragged box to nearby high-contrast edges",
+    );
+    this.autoCropBtn.title = "Auto-fit dragged box to nearby high-contrast edges";
+
+    this.controlsWrap.append(
+      this.redrawTag,
+      roleGroup,
+      styleGroup,
+      scopeGroup,
+      this.autoCropBtn,
+    );
 
     this.chipLabel = document.createElement("span");
     this.chipLabel.className = "kb-hud-chip";
@@ -265,6 +291,10 @@ export class SelectionTool {
       if (this.videoBtn.disabled) return;
       this.setSaveScope("video");
     });
+    this.autoCropBtn.addEventListener("click", () => {
+      if (this.autoCropBtn.disabled) return;
+      this.setAutoCropDrag(!this.autoCropDrag);
+    });
     this.cancelBtn.addEventListener("click", () => {
       this.cancel();
     });
@@ -335,10 +365,13 @@ export class SelectionTool {
 
     const initialRole: UiRole = toUiRoleValue(options.role);
     const safeStyle = sanitizeMaskStyle(initialRole, options.style ?? "sampled");
-    this.selectedFill = toFillChoice(safeStyle, options.solidVariant ?? "slate");
+    const rawInitialFill = toFillChoice(safeStyle, options.solidVariant ?? "slate");
+    this.selectedFill =
+      options.canvasDegraded && rawInitialFill === "auto" ? "slate" : rawInitialFill;
     this.setRole(initialRole);
+    this.setAutoCropDrag(Boolean(options.autoCropDrag) && !options.canvasDegraded);
 
-    if (isRedraw && options.replaceScope !== "auto") {
+    if (isRedraw) {
       const targetScope: SelectionSaveScope =
         options.replaceScope === "session" ? "video" : "channel";
       this.channelBtn.disabled = targetScope !== "channel";
@@ -348,7 +381,7 @@ export class SelectionTool {
       this.channelBtn.disabled = false;
       this.videoBtn.disabled = false;
       this.channelBtn.setAttribute("aria-label", `Save mask to ${options.channelId}`);
-      this.setSaveScope("channel");
+      this.setSaveScope(options.scope === "video" ? "video" : "channel");
     } else {
       this.channelBtn.disabled = true;
       this.videoBtn.disabled = false;
@@ -356,11 +389,7 @@ export class SelectionTool {
       this.setSaveScope("video");
     }
 
-    if (options.canvasDegraded) {
-      this.showHint("Privacy shield active. Drag a box over the region.", "warn");
-    } else {
-      this.showHint("Click bar or drag", "info");
-    }
+    this.setCanvasDegraded(options.canvasDegraded);
 
     this.hidePreview();
     this.resetHudPosition();
@@ -371,6 +400,34 @@ export class SelectionTool {
     this.updateHudGhostState();
     window.addEventListener("keydown", this.handleKeyDown, { capture: true });
     window.addEventListener("resize", this.handleWindowResize, { passive: true });
+  }
+
+  setCanvasDegraded(degraded: boolean): void {
+    this.canvasDegraded = degraded;
+
+    this.fillButtons.auto.disabled = degraded;
+    this.fillButtons.auto.title = degraded
+      ? "Unavailable: pixel readback blocked"
+      : "Match surrounding rim color";
+
+    this.autoCropBtn.disabled = degraded;
+    this.autoCropBtn.title = degraded
+      ? "Unavailable: pixel readback blocked"
+      : "Auto-fit dragged box to nearby high-contrast edges";
+
+    if (degraded) {
+      this.setAutoCropDrag(false);
+      this.lastSnapPreviewRect = null;
+      this.hidePreview();
+      if (this.selectedFill === "auto") {
+        this.setFill("slate");
+      }
+      if (this.active) {
+        this.showHint("Drag to draw box (snap unavailable)", "warn");
+      }
+    } else if (this.active) {
+      this.showHint("Drag for exact box · Click to snap", "info");
+    }
   }
 
   stop(): void {
@@ -413,18 +470,27 @@ export class SelectionTool {
     this.fillButtons.blur.title = blurDisabled ? "Blur is disabled for Eval masks" : "";
 
     if (blurDisabled && this.selectedFill === "blur") {
-      this.setFill("auto");
+      this.setFill(this.canvasDegraded ? "slate" : "auto");
     } else {
       this.setFill(this.selectedFill);
     }
   }
 
   private setFill(fill: FillChoice): void {
-    const safeFill = this.selectedRole === "eval" && fill === "blur" ? "auto" : fill;
+    let safeFill: FillChoice = this.selectedRole === "eval" && fill === "blur" ? "auto" : fill;
+    if (this.canvasDegraded && safeFill === "auto") {
+      safeFill = "slate";
+    }
     this.selectedFill = safeFill;
     (Object.keys(this.fillButtons) as FillChoice[]).forEach((choice) => {
       this.fillButtons[choice].setAttribute("aria-pressed", choice === safeFill ? "true" : "false");
     });
+  }
+
+  private setAutoCropDrag(enabled: boolean): void {
+    const next = !this.canvasDegraded && enabled;
+    this.autoCropDrag = next;
+    this.autoCropBtn.setAttribute("aria-pressed", next ? "true" : "false");
   }
 
   private setSaveScope(scope: SelectionSaveScope): void {
@@ -580,6 +646,7 @@ export class SelectionTool {
     const role: MaskRole = this.selectedRole;
     const { style: rawStyle, solidVariant } = fromFillChoice(this.selectedFill);
     const style = sanitizeMaskStyle(role, rawStyle);
+    const autoCropDrag = this.autoCropDrag;
     const replaceMaskId = this.replaceMaskId;
     const replaceScope = this.replaceScope;
     this.stop();
@@ -589,6 +656,7 @@ export class SelectionTool {
       role,
       style,
       solidVariant,
+      autoCropDrag,
       replaceMaskId,
       replaceScope,
     });
@@ -757,7 +825,7 @@ export class SelectionTool {
       }
 
       let finalRect = rawRect;
-      if (!this.canvasDegraded && this.selectedRole === "eval") {
+      if (!this.canvasDegraded && this.autoCropDrag) {
         const frame = this.callbacks.captureFrame();
         if (frame) {
           finalRect = snapDragRectToEdges(frame, rawRect);
@@ -770,7 +838,7 @@ export class SelectionTool {
 
     // Single click: commit Click-to-Snap rectangle.
     if (this.canvasDegraded) {
-      this.showHint("Privacy shield active. Drag a box over the region.");
+      this.showHint("Drag to draw box (snap unavailable)");
       return;
     }
 

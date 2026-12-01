@@ -75,7 +75,7 @@ import type {
   UserSettings,
 } from "../core/types.js";
 import type { ChannelInfo, PageMetadata, PlatformAdapter } from "../platforms/adapter.js";
-import { FrameSampler } from "../platforms/dom/frame-sampler.js";
+import { type FrameCaptureOutcome, FrameSampler } from "../platforms/dom/frame-sampler.js";
 import { VideoObserver } from "../platforms/dom/video-observer.js";
 import {
   type ContentResponse,
@@ -87,7 +87,6 @@ import {
   registerContentMessageHandler,
 } from "../platforms/webext/messaging.js";
 import {
-  deleteCachedChannelRois,
   deleteChannelPreset,
   getFirstRunToastShown,
   loadCachedChannelRois,
@@ -105,7 +104,11 @@ import { YouTubeProgressBarShield } from "../platforms/youtube/progress-bar.js";
 import { GuessEvalPicker } from "../ui/overlay/guess-picker.js";
 import { MaskLayer } from "../ui/overlay/mask-layer.js";
 import { PeekController } from "../ui/overlay/peek-controller.js";
-import { type SelectionCommit, SelectionTool } from "../ui/overlay/selection-tool.js";
+import {
+  type SelectionCommit,
+  type SelectionSaveScope,
+  SelectionTool,
+} from "../ui/overlay/selection-tool.js";
 import { ShadowOverlayHost } from "../ui/overlay/shadow-host.js";
 import { FirstRunToast } from "../ui/overlay/toast.js";
 
@@ -115,6 +118,8 @@ const SNAP_FRAME_MAX_WIDTH = 640;
 const SNAP_FRAME_MAX_HEIGHT = 360;
 const CV_TICK_INTERVAL_MS = 600; // ~1.67 fps (within 1.5-2 fps / 550-700 ms power budget)
 const PAUSED_CONFIRM_DELAY_MS = 260;
+const TRANSIENT_RETRY_DELAY_MS = 350;
+const MAX_TRANSIENT_CAPTURE_RETRIES = 4;
 const SCENE_CHANGE_WAKE_DELTA = 18;
 const OUTSIDE_SCENE_MEAN_DELTA = 14;
 const OUTSIDE_SCENE_CHANGED_CELLS = 4;
@@ -137,6 +142,14 @@ interface AutoMaskStyleOverride {
   rect: NormalizedRect;
   style: MaskFillStyle;
   solidVariant?: SolidColorVariant;
+}
+
+interface SelectionHudPreferences {
+  role: MaskRole;
+  style: MaskFillStyle;
+  solidVariant?: SolidColorVariant;
+  scope: SelectionSaveScope;
+  autoCropDrag: boolean;
 }
 
 export interface PlayerControllerOptions {
@@ -182,6 +195,7 @@ export class PlayerController {
   private suppressedAutoRects: NormalizedRect[] = [];
   private mutedAutoSlots: Array<{ id: string; rect: NormalizedRect }> = [];
   private tabOverrides = new Map<string, "active" | "paused">();
+  private lastSelectionHudPrefs: SelectionHudPreferences | null = null;
   private activation: ActivationDecision;
   private storageNotice: string | null = null;
 
@@ -196,6 +210,7 @@ export class PlayerController {
   private emptyScanStreak = 0;
   private emptySkipCounter = 0;
   private ticksSinceFullDiscovery = 0;
+  private transientCaptureRetries = 0;
   private lastCachedRoiSignature = "";
   private lastRenderedMasksSignature = "";
 
@@ -399,6 +414,13 @@ export class PlayerController {
     this.autoTracker.reset();
     this.verifiedManualTracker.reset();
     this.autoMasks = [];
+    this.guessPicker.close();
+    this.guessPicker.clearGradeOutline();
+    if (!this.selectionTool.isActive()) {
+      this.host.setElevated(false);
+    } else {
+      this.selectionTool.setCanvasDegraded(true);
+    }
     this.maskLayer.setCanvasDegraded(true);
     if (this.activation.active) {
       this.syncMasksToOverlay(true, false);
@@ -414,6 +436,12 @@ export class PlayerController {
     const probeStatus = this.frameSampler.runStartupProbe();
     this.maskLayer.setCanvasDegraded(probeStatus !== "ok");
     void saveCanvasProbeDiagnostic(probeStatus);
+  }
+
+  private isGuessEvalEffective(): boolean {
+    if (!this.settings.guessEvalEnabled) return false;
+    this.ensureCanvasProbeRun();
+    return !this.frameSampler.isDegraded();
   }
 
   private getTabOverrideKey(): string {
@@ -655,8 +683,12 @@ export class PlayerController {
   }
 
   private captureCvVideoFrame(video: HTMLVideoElement): FrameBuffer | null {
+    return this.captureCvVideoFrameWithStatus(video).buffer;
+  }
+
+  private captureCvVideoFrameWithStatus(video: HTMLVideoElement): FrameCaptureOutcome {
     this.ensureCanvasProbeRun();
-    return this.frameSampler.captureVideoFrameBounded(
+    return this.frameSampler.captureVideoFrameBoundedWithStatus(
       video,
       CV_FRAME_MAX_LONG,
       CV_FRAME_MAX_SHORT,
@@ -922,10 +954,15 @@ export class PlayerController {
     this.emptyScanStreak = 0;
     this.emptySkipCounter = 0;
     this.ticksSinceFullDiscovery = 0;
+    this.transientCaptureRetries = 0;
     this.lastCachedRoiSignature = "";
     this.lastRenderedMasksSignature = "";
     this.lastSampledRectSize = null;
     this.toastAttemptedForVideo = false;
+
+    if (this.frameSampler.resetStreamTaint()) {
+      this.maskLayer.setCanvasDegraded(false);
+    }
 
     this.maskLayer.setMasks([], { animateExit: false });
     this.maskLayer.invalidateFillCache();
@@ -1134,10 +1171,28 @@ export class PlayerController {
       return;
     }
 
-    const frame = this.captureCvVideoFrame(video);
-    if (!frame) {
+    const capture = this.captureCvVideoFrameWithStatus(video);
+    if (capture.status !== "ok") {
+      if (
+        capture.status === "not-ready" &&
+        !this.frameSampler.isDegraded() &&
+        this.cvTimer === null &&
+        this.pausedConfirmTimer === null &&
+        this.transientCaptureRetries < MAX_TRANSIENT_CAPTURE_RETRIES
+      ) {
+        this.transientCaptureRetries += 1;
+        const epoch = this.navEpoch;
+        this.pausedConfirmTimer = window.setTimeout(() => {
+          this.pausedConfirmTimer = null;
+          if (epoch === this.navEpoch) {
+            this.runCvTick("wake");
+          }
+        }, TRANSIENT_RETRY_DELAY_MS);
+      }
       return;
     }
+    this.transientCaptureRetries = 0;
+    const frame = capture.buffer;
 
     const frameAspect = frame.width / frame.height;
     const prevSceneSig = this.lastSceneSignature;
@@ -1557,7 +1612,7 @@ export class PlayerController {
     if (!this.activation.active || this.settings.streamerMode) return;
 
     if (
-      this.settings.guessEvalEnabled &&
+      this.isGuessEvalEffective() &&
       mask.role === "eval" &&
       !this.peekController.isMaskPeeking(mask.id)
     ) {
@@ -1577,7 +1632,7 @@ export class PlayerController {
     }
 
     // Do not auto-reveal eval bars on hover when Guess-the-Eval is active (prevents accidental spoilers).
-    if (hovering && this.settings.guessEvalEnabled && mask.role === "eval") {
+    if (hovering && this.isGuessEvalEffective() && mask.role === "eval") {
       return;
     }
 
@@ -1614,12 +1669,16 @@ export class PlayerController {
     }));
 
     return resolveHotkeyPeekAction(candidates, pointerNorm, videoAspectRatio, {
-      guessEvalEnabled: this.settings.guessEvalEnabled,
+      guessEvalEnabled: this.isGuessEvalEffective(),
       peekHoveredBoardOnly: this.settings.peekHoveredBoardOnly,
     });
   }
 
   private openGuessPickerForMask(maskId: string): void {
+    if (!this.isGuessEvalEffective()) {
+      this.peekController.triggerClickPeek(maskId);
+      return;
+    }
     if (this.guessPicker.isOpen()) return;
     const cssRect = this.maskLayer.getMaskCssRect(maskId);
     const pointerHost = this.maskLayer.getLastPointerInHost();
@@ -1805,8 +1864,23 @@ export class PlayerController {
     this.host.setSelectionActive(false);
     this.maskLayer.setSelectionModeActive(false);
 
-    // In-place Redraw for an existing manual mask.
-    if (commit.replaceMaskId && commit.replaceScope && commit.replaceScope !== "auto") {
+    // In-place Redraw strictly for existing manual masks; safely ignore non-manual/auto IDs.
+    if (commit.replaceMaskId !== undefined) {
+      if (
+        (commit.replaceScope !== "channel" && commit.replaceScope !== "session") ||
+        commit.replaceMaskId.startsWith("auto:")
+      ) {
+        this.syncCvLoopState();
+        return;
+      }
+      const existingManual = this.getAllManualMasks().find(
+        (entry) => entry.mask.id === commit.replaceMaskId && entry.scope === commit.replaceScope,
+      );
+      if (!existingManual) {
+        this.syncCvLoopState();
+        return;
+      }
+
       const probe = this.probeManualMaskVerification(commit.role, commit.rect);
       await this.handleUpdateMask(commit.replaceMaskId, commit.replaceScope, {
         role: commit.role,
@@ -1824,17 +1898,26 @@ export class PlayerController {
       return;
     }
 
-    // Creating a new manual mask OR redrawing/pinning an auto-detected mask manually.
-    if (commit.replaceMaskId && commit.replaceScope === "auto") {
-      this.autoMaskStyleOverrides = this.autoMaskStyleOverrides.filter(
-        (slot) =>
-          slot.id !== commit.replaceMaskId && !rectsOverlapForMaskDedupe(slot.rect, commit.rect),
-      );
-      this.mutedAutoSlots = this.mutedAutoSlots.filter(
-        (slot) =>
-          slot.id !== commit.replaceMaskId && !rectsOverlapForMaskDedupe(slot.rect, commit.rect),
-      );
-    }
+    // Remember last-used + Add Mask HUD preferences strictly in memory for this tab session
+    // (zero storage writes; never clobbered by Redraw).
+    const degraded = this.frameSampler.isDegraded();
+    const prevPrefs = this.lastSelectionHudPrefs;
+    const rememberedStyle: MaskFillStyle =
+      degraded &&
+      prevPrefs?.style === "sampled" &&
+      commit.style === "solid" &&
+      commit.solidVariant === "slate"
+        ? "sampled"
+        : commit.style;
+    this.lastSelectionHudPrefs = {
+      role: commit.role,
+      style: rememberedStyle,
+      ...(rememberedStyle === "solid" && commit.solidVariant
+        ? { solidVariant: commit.solidVariant }
+        : {}),
+      scope: commit.scope,
+      autoCropDrag: degraded ? (prevPrefs?.autoCropDrag ?? false) : Boolean(commit.autoCropDrag),
+    };
 
     const probe = this.probeManualMaskVerification(commit.role, commit.rect);
     const existingCount = this.getAllManualMasks().length;
@@ -2105,32 +2188,38 @@ export class PlayerController {
   }
 
   private async handleClearMasks(): Promise<number> {
-    const total = this.buildMaskSummaries().length;
-    if (!this.adapter.isEmbed && this.currentChannel) {
-      const [deleted] = await Promise.all([
-        deleteChannelPreset(this.adapter.platform, this.currentChannel.channelId),
-        deleteCachedChannelRois(this.adapter.platform, this.currentChannel.channelId),
-      ]);
+    const manualEntries = this.getAllManualMasks();
+    const clearedCount = manualEntries.length;
+    if (clearedCount === 0) {
+      return 0;
+    }
+
+    const hadChannelPreset = this.channelPreset !== null;
+    if (!this.adapter.isEmbed && this.currentChannel && hadChannelPreset) {
+      const deleted = await deleteChannelPreset(
+        this.adapter.platform,
+        this.currentChannel.channelId,
+      );
       if (!deleted) {
-        this.storageNotice = "Sync storage busy. Cleared masks for this session.";
+        this.storageNotice = "Sync storage busy. Cleared manual masks for this session.";
       } else {
         this.storageNotice = null;
       }
     }
-    for (const autoMask of this.autoMasks) {
-      this.suppressedAutoRects.push(autoMask.rect);
-    }
+
+    // Clear manual masks only; never delete cached ROIs or suppress AUTO masks.
     this.channelPreset = null;
-    this.cachedChannelRois = null;
     this.sessionMasks = [];
-    this.autoMasks = [];
-    this.autoMaskStyleOverrides = [];
-    this.mutedAutoSlots = [];
-    this.autoTracker.reset();
     this.verifiedManualTracker.reset();
-    this.lastCachedRoiSignature = "";
-    this.recomputeActivation(false);
-    return total;
+    this.suppressedAutoRects = [];
+    this.emptyScanStreak = 0;
+    this.emptySkipCounter = 0;
+    this.ticksSinceFullDiscovery = 0;
+
+    // Recompute activation and trigger an immediate CV check so any AUTO masks that
+    // were previously suppressed by overlapping manual masks re-attach cleanly.
+    this.recomputeActivation(false, true);
+    return clearedCount;
   }
 
   private cleanMasksForExport(masks: readonly MaskDefinition[]): MaskDefinition[] {
@@ -2347,6 +2436,34 @@ export class PlayerController {
       }
 
       case "KB_START_SELECTION": {
+        if (
+          message.replaceScope === "auto" ||
+          (typeof message.replaceMaskId === "string" &&
+            (message.replaceMaskId.startsWith("auto:") ||
+              this.autoMasks.some((m) => m.id === message.replaceMaskId)))
+        ) {
+          return { ok: false, error: "Auto-detected masks cannot be redrawn." };
+        }
+
+        let replaceMaskId: string | undefined;
+        let replaceScope: "channel" | "session" | undefined;
+        let redrawTargetMask: MaskDefinition | null = null;
+        if (message.replaceMaskId !== undefined) {
+          if (message.replaceScope !== "channel" && message.replaceScope !== "session") {
+            return { ok: false, error: "Only manual masks can be redrawn." };
+          }
+          const existingManual = this.getAllManualMasks().find(
+            (entry) =>
+              entry.mask.id === message.replaceMaskId && entry.scope === message.replaceScope,
+          );
+          if (!existingManual) {
+            return { ok: false, error: "Only existing manual masks can be redrawn." };
+          }
+          replaceMaskId = existingManual.mask.id;
+          replaceScope = existingManual.scope;
+          redrawTargetMask = existingManual.mask;
+        }
+
         const status = this.buildStatus();
         if (
           status.state === "excluded_shorts" ||
@@ -2374,17 +2491,34 @@ export class PlayerController {
         this.host.setSelectionActive(true);
         this.maskLayer.setSelectionModeActive(true);
 
-        const role = message.role ?? "eval";
-        const requestedStyle = message.style ?? this.settings.defaultMaskStyle;
+        const canvasDegraded = this.frameSampler.isDegraded();
+        const remembered = this.lastSelectionHudPrefs;
+
+        const role = redrawTargetMask
+          ? redrawTargetMask.role
+          : (remembered?.role ?? message.role ?? "eval");
+        const requestedStyle = redrawTargetMask
+          ? redrawTargetMask.style
+          : (remembered?.style ?? message.style ?? this.settings.defaultMaskStyle);
+        const solidVariant = redrawTargetMask
+          ? (redrawTargetMask.solidVariant ?? this.settings.defaultSolidVariant)
+          : remembered !== null
+            ? (remembered.solidVariant ?? this.settings.defaultSolidVariant)
+            : (message.solidVariant ?? this.settings.defaultSolidVariant);
+        const preferredScope = redrawTargetMask ? undefined : remembered?.scope;
+        const autoCropDrag = canvasDegraded ? false : (remembered?.autoCropDrag ?? false);
+
         this.selectionTool.start({
           channelId: this.adapter.isEmbed ? null : (this.currentChannel?.channelId ?? null),
-          canvasDegraded: this.frameSampler.isDegraded(),
+          canvasDegraded,
           role,
           style: sanitizeMaskStyle(role, requestedStyle),
-          solidVariant: message.solidVariant ?? this.settings.defaultSolidVariant,
+          solidVariant,
+          scope: preferredScope,
           forceVideoScope: Boolean(this.adapter.isEmbed),
-          replaceMaskId: message.replaceMaskId,
-          replaceScope: message.replaceScope,
+          autoCropDrag,
+          replaceMaskId,
+          replaceScope,
         });
         return { ok: true };
       }

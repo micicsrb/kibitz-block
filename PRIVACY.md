@@ -1,6 +1,6 @@
 # Privacy Policy for KibitzBlock
 
-**Effective Date:** Version 1.0.0
+**Effective Date:** Version 1.0.1
 
 KibitzBlock is designed to protect your privacy by default. It runs 100% locally in your browser with zero telemetry, zero analytics, and zero remote network requests.
 
@@ -12,7 +12,7 @@ KibitzBlock is designed to protect your privacy by default. It runs 100% locally
 
 ## 2. Local Video Frame Analysis
 
-To automatically detect vertical evaluation bars, match background rim colors, snap manual selections to edges, and grade optional Guess-the-Eval peeks, KibitzBlock samples downscaled frames from the active `<video>` element strictly in local memory using `OffscreenCanvas`.
+To automatically detect vertical evaluation bars, match background rim colors, snap manual selections to edges, and grade optional Guess-the-Eval peeks, KibitzBlock samples downscaled frames from the active `<video>` element strictly in local memory using an in-memory canvas (`HTMLCanvasElement` / `OffscreenCanvas`).
 
 - Sampled pixel buffers are processed entirely on your device and immediately discarded from memory.
 - No video frames, screenshots, or pixel data are ever saved to disk or transmitted over the network.

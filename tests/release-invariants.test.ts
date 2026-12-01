@@ -34,7 +34,7 @@ describe("release & store-readiness invariants", () => {
     expect(EXTERNAL_LINKS.githubSponsors).toBeNull();
   });
 
-  it("keeps zero runtime dependencies and matching 1.0.0 version across manifests", () => {
+  it("keeps zero runtime dependencies and matching 1.0.1 version across manifests", () => {
     const pkg = JSON.parse(readFileSync(resolve(rootDir, "package.json"), "utf8")) as {
       version: string;
       dependencies?: Record<string, string>;
@@ -53,7 +53,7 @@ describe("release & store-readiness invariants", () => {
     };
 
     expect(pkg.dependencies).toBeUndefined();
-    expect(pkg.version).toBe("1.0.0");
+    expect(pkg.version).toBe("1.0.1");
     expect(lock.version).toBe(pkg.version);
     expect(lock.packages?.[""]?.version).toBe(pkg.version);
     expect(baseManifest.version).toBe(pkg.version);

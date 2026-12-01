@@ -8,7 +8,12 @@
 import { clamp, normalizeRect } from "../geometry/content-rect.js";
 import type { NormalizedRect } from "../types.js";
 import type { BoardSide } from "./chessboard.js";
-import { computeRectIou, type EvalBarDetection, type EvalBarKind } from "./eval-detector.js";
+import {
+  areEvalBarsHorizontallyProximate,
+  computeRectIou,
+  type EvalBarDetection,
+  type EvalBarKind,
+} from "./eval-detector.js";
 
 /** High-level lifecycle phase of the temporal tracker. */
 export type TemporalTrackerPhase = "searching" | "candidate" | "locked" | "hidden";
@@ -106,6 +111,18 @@ function snapRectWithDeadband(
   return normalizeRect(target) ?? current;
 }
 
+function detectionPriorityScore(det: TemporalDetectionInput): number {
+  return det.confidence + (det.trusted ? 0.2 : 0) + (det.kind === "bimodal" ? 0.08 : 0);
+}
+
+function trackPriorityScore(track: Pick<InternalTrack, "confidence" | "kind">): number {
+  return track.confidence + (track.kind === "bimodal" ? 0.08 : 0);
+}
+
+function rectsConflictInProximity(a: NormalizedRect, b: NormalizedRect): boolean {
+  return computeRectIou(a, b) > 0.20 || areEvalBarsHorizontallyProximate(a, b);
+}
+
 function isSpatialMatch(
   trackRect: NormalizedRect,
   detRect: NormalizedRect,
@@ -179,17 +196,12 @@ export class TemporalEvalTracker {
     const usedDet = new Uint8Array(detections.length);
     const matchedTrackIds = new Set<string>();
 
-    // Priority order when greedily matching detections: locked -> hidden (fast re-lock) -> candidate.
-    const statePriority: Record<InternalTrack["state"], number> = {
-      locked: 0,
-      hidden: 1,
-      candidate: 2,
-    };
-    const sortedTracks = this.tracks
-      .slice()
-      .sort((a, b) => statePriority[a.state] - statePriority[b.state]);
+    const lockedTracks = this.tracks.filter((t) => t.state === "locked");
+    const nonLockedTracks = this.tracks
+      .filter((t) => t.state !== "locked")
+      .sort((a, b) => (a.state === "hidden" ? 0 : 1) - (b.state === "hidden" ? 0 : 1));
 
-    for (const track of sortedTracks) {
+    const matchTrackAgainstDetections = (track: InternalTrack): void => {
       let bestIdx = -1;
       let bestScore = 0;
 
@@ -204,7 +216,7 @@ export class TemporalEvalTracker {
         }
       }
 
-      if (bestIdx < 0) continue;
+      if (bestIdx < 0) return;
 
       const det = detections[bestIdx]!;
       usedDet[bestIdx] = 1;
@@ -236,9 +248,57 @@ export class TemporalEvalTracker {
           track.lockedTicks = 1;
         }
       }
+    };
+
+    // 1. Match active locked tracks first so confirmed bars always retain priority.
+    for (const track of lockedTracks) {
+      matchTrackAgainstDetections(track);
     }
 
-    // Age unmatched tracks and prune expired candidates / stale hidden memories.
+    // Suppress any remaining detection inside the proximity zone of an already-matched locked track.
+    for (let i = 0; i < detections.length; i++) {
+      if (usedDet[i]) continue;
+      const detRect = detections[i]!.rect;
+      if (
+        lockedTracks.some(
+          (t) => matchedTrackIds.has(t.id) && rectsConflictInProximity(detRect, t.rect),
+        )
+      ) {
+        usedDet[i] = 1;
+      }
+    }
+
+    // 2. Deduplicate remaining unmatched detections by priority so weaker adjacent slits never
+    //    compete with or lock ahead of a stronger real eval bar in the same tick.
+    const remainingIndices: number[] = [];
+    for (let i = 0; i < detections.length; i++) {
+      if (!usedDet[i]) remainingIndices.push(i);
+    }
+    remainingIndices.sort(
+      (a, b) => detectionPriorityScore(detections[b]!) - detectionPriorityScore(detections[a]!),
+    );
+    const keptRemainingRects: NormalizedRect[] = [];
+    for (const idx of remainingIndices) {
+      const detRect = detections[idx]!.rect;
+      if (keptRemainingRects.some((keptRect) => rectsConflictInProximity(detRect, keptRect))) {
+        usedDet[idx] = 1;
+      } else {
+        keptRemainingRects.push(detRect);
+      }
+    }
+
+    // 3. Match hidden (fast re-lock) and candidate tracks against deduplicated remaining detections.
+    for (const track of nonLockedTracks) {
+      if (
+        track.state === "hidden" &&
+        lockedTracks.some((locked) => rectsConflictInProximity(track.rect, locked.rect))
+      ) {
+        continue;
+      }
+      matchTrackAgainstDetections(track);
+    }
+
+    // 4. Age unmatched tracks and prune expired candidates / stale hidden memories.
     const surviving: InternalTrack[] = [];
     for (const track of this.tracks) {
       if (matchedTrackIds.has(track.id)) {
@@ -270,10 +330,32 @@ export class TemporalEvalTracker {
       }
     }
 
-    // Spawn new candidate tracks for any unmatched detections.
-    for (let i = 0; i < detections.length; i++) {
-      if (usedDet[i]) continue;
-      const det = detections[i]!;
+    // 5. Spawn new candidate/locked tracks for remaining unmatched detections (highest priority first),
+    //    suppressing any slit inside the proximity conflict zone of an active locked/candidate track.
+    for (const idx of remainingIndices) {
+      if (usedDet[idx]) continue;
+      const det = detections[idx]!;
+      const detPriority = detectionPriorityScore(det);
+
+      if (
+        surviving.some(
+          (t) => t.state === "locked" && rectsConflictInProximity(det.rect, t.rect),
+        )
+      ) {
+        continue;
+      }
+
+      const conflictingCandidateIdx = surviving.findIndex(
+        (t) => t.state === "candidate" && rectsConflictInProximity(det.rect, t.rect),
+      );
+      if (conflictingCandidateIdx >= 0) {
+        const existing = surviving[conflictingCandidateIdx]!;
+        if (detPriority <= trackPriorityScore(existing) + 0.05) {
+          continue;
+        }
+        surviving.splice(conflictingCandidateIdx, 1);
+      }
+
       const shouldLockNow = immediateLock || Boolean(det.trusted) || this.lockTicks <= 1;
       const track: InternalTrack = {
         id: `t${this.nextTrackId++}`,
@@ -291,7 +373,21 @@ export class TemporalEvalTracker {
       surviving.push(track);
     }
 
-    this.tracks = surviving;
+    // 6. Prune stale hidden tracks that now conflict with an active locked track.
+    const activeLockedRects = surviving
+      .filter((t) => t.state === "locked")
+      .map((t) => t.rect);
+    this.tracks =
+      activeLockedRects.length > 0
+        ? surviving.filter(
+            (t) =>
+              t.state !== "hidden" ||
+              !activeLockedRects.some((lockedRect) =>
+                rectsConflictInProximity(t.rect, lockedRect),
+              ),
+          )
+        : surviving;
+
     return this.getSnapshot();
   }
 

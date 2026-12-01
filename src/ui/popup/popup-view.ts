@@ -7,6 +7,7 @@
 
 import { EXTERNAL_LINKS } from "../../config/links.js";
 import type {
+  CanvasProbeStatus,
   ChannelRule,
   MaskRole,
   UserSettings,
@@ -31,6 +32,16 @@ import {
 } from "../shared/ui-helpers.js";
 
 type StatusDotTone = "active" | "paused" | "disabled";
+
+function getDegradedReadbackReason(canvasReadback: CanvasProbeStatus): string | null {
+  if (canvasReadback === "randomized") {
+    return "Unavailable: browser privacy shield blocked pixel readback";
+  }
+  if (canvasReadback === "tainted") {
+    return "Unavailable: pixel readback blocked on this stream";
+  }
+  return null;
+}
 
 function openExtensionOptions(): void {
   const ext = getExtApi();
@@ -227,15 +238,18 @@ export async function initPopupView(): Promise<void> {
   const syncTogglesFromSettings = (
     settings: UserSettings,
     showYtProgress: boolean,
-    canvasDegraded = false,
+    canvasReadback: CanvasProbeStatus = "ok",
     channelRule: ChannelRule | null = null,
   ): void => {
+    const degradedReason = getDegradedReadbackReason(canvasReadback);
+    const canvasDegraded = degradedReason !== null;
+
     const autoDetectBlocked =
       canvasDegraded || (settings.activationMode === "manual_only" && channelRule !== "allow");
     autoDetectCheckbox.checked = settings.autoDetectEnabled;
     autoDetectCheckbox.disabled = autoDetectBlocked;
-    const autoTooltip = canvasDegraded
-      ? "Auto-Detect paused: privacy shields blocked pixel readback"
+    const autoTooltip = degradedReason
+      ? degradedReason
       : settings.activationMode === "manual_only" && channelRule !== "allow"
         ? "Auto-Detect disabled in Manual Only mode (change mode in Options or set channel Rule to Always)"
         : "Automatically detect vertical eval bars locally";
@@ -245,12 +259,14 @@ export async function initPopupView(): Promise<void> {
     }
     autoDetectCheckbox.setAttribute("aria-label", autoTooltip);
 
-    const guessBlocked = settings.streamerMode;
+    const guessBlocked = canvasDegraded || settings.streamerMode;
     guessCheckbox.checked = settings.guessEvalEnabled;
     guessCheckbox.disabled = guessBlocked;
-    const guessTooltip = guessBlocked
-      ? "Guess the Eval is paused while Streamer Mode is active"
-      : "Show 5-step Guess-the-Eval picker before revealing eval bars";
+    const guessTooltip = degradedReason
+      ? degradedReason
+      : settings.streamerMode
+        ? "Guess the Eval is paused while Streamer Mode is active"
+        : "Show 5-step Guess-the-Eval picker before revealing eval bars";
     if (guessRow) {
       guessRow.title = guessTooltip;
       guessRow.classList.toggle("kb-toggle-cell--disabled", guessBlocked);
@@ -266,10 +282,17 @@ export async function initPopupView(): Promise<void> {
     }
   };
 
-  const createMaskRow = (mask: MaskSummary, index: number, canRedraw: boolean): HTMLLIElement => {
+  const createMaskRow = (
+    mask: MaskSummary,
+    index: number,
+    canRedraw: boolean,
+    canvasReadback: CanvasProbeStatus,
+  ): HTMLLIElement => {
     const li = document.createElement("li");
     const isAuto = mask.scope === "auto";
     const isHidden = Boolean(mask.hidden);
+    const degradedReason = getDegradedReadbackReason(canvasReadback);
+    const canvasDegraded = degradedReason !== null;
     li.className = isHidden ? "kb-mask-item kb-mask-item--hidden" : "kb-mask-item";
 
     li.addEventListener("mouseenter", () => {
@@ -294,15 +317,16 @@ export async function initPopupView(): Promise<void> {
     roleSelect.value = toUiRoleValue(mask.role);
     if (isAuto) {
       roleSelect.disabled = true;
-      roleSelect.title = "Redraw to pin manually";
+      roleSelect.title = "Auto-detected eval mask";
     }
 
     const styleSelect = document.createElement("select");
     styleSelect.className = "kb-mask-select kb-mask-select--style";
     styleSelect.setAttribute("aria-label", `Mask ${index + 1} style`);
+    let matchOption: HTMLOptionElement | null = null;
     let blurOption: HTMLOptionElement | null = null;
     for (const opt of [
-      { value: "auto", label: "Match" },
+      { value: "auto", label: canvasDegraded ? "Match (off)" : "Match" },
       { value: "slate", label: "Slate" },
       { value: "black", label: "Black" },
       { value: "blur", label: "Blur" },
@@ -310,19 +334,39 @@ export async function initPopupView(): Promise<void> {
       const option = document.createElement("option");
       option.value = opt.value;
       option.textContent = opt.label;
+      if (opt.value === "auto") matchOption = option;
       if (opt.value === "blur") blurOption = option;
       styleSelect.appendChild(option);
     }
 
     const maskSolidVariant = mask.solidVariant ?? currentSettings.defaultSolidVariant;
-    const initialFill = toFillChoice(mask.style, maskSolidVariant);
-    styleSelect.value = mask.role === "eval" && initialFill === "blur" ? "auto" : initialFill;
+    const rawInitialFill = toFillChoice(mask.style, maskSolidVariant);
+    const savedInitialFill: FillChoice =
+      mask.role === "eval" && rawInitialFill === "blur" ? "auto" : rawInitialFill;
+    const displayedFill: FillChoice =
+      canvasDegraded && savedInitialFill === "auto" ? "slate" : savedInitialFill;
+
+    styleSelect.value = displayedFill;
+    if (matchOption) {
+      matchOption.disabled = canvasDegraded;
+      if (degradedReason) {
+        matchOption.title = degradedReason;
+      }
+    }
+    if (degradedReason) {
+      styleSelect.title = `Match ${degradedReason.toLowerCase()}`;
+    }
     if (blurOption) {
       blurOption.disabled = mask.role === "eval";
     }
 
     const sendMaskUpdate = async (nextRole: MaskRole, nextFill: FillChoice): Promise<void> => {
-      const safeFill: FillChoice = nextRole === "eval" && nextFill === "blur" ? "auto" : nextFill;
+      const safeFill: FillChoice =
+        nextRole === "eval" && nextFill === "blur"
+          ? canvasDegraded
+            ? "slate"
+            : "auto"
+          : nextFill;
       const { style, solidVariant } = fromFillChoice(safeFill);
       const res = await sendMessageToActiveTab<ContentResponse>({
         type: "KB_UPDATE_MASK",
@@ -340,23 +384,33 @@ export async function initPopupView(): Promise<void> {
     };
 
     let activeRole: MaskRole = mask.role;
+    let persistedFill: FillChoice = savedInitialFill;
 
     roleSelect.addEventListener("change", () => {
       const nextRole = roleSelect.value as MaskRole;
       activeRole = nextRole;
-      const currentFill = styleSelect.value as FillChoice;
       const nextFill: FillChoice =
-        nextRole === "eval" && currentFill === "blur" ? "auto" : currentFill;
+        nextRole === "eval" && persistedFill === "blur"
+          ? canvasDegraded
+            ? "slate"
+            : "auto"
+          : persistedFill;
+      persistedFill = nextFill;
       if (blurOption) {
         blurOption.disabled = nextRole === "eval";
       }
-      styleSelect.value = nextFill;
+      styleSelect.value = canvasDegraded && nextFill === "auto" ? "slate" : nextFill;
       void sendMaskUpdate(nextRole, nextFill);
     });
 
     styleSelect.addEventListener("change", () => {
       // Preserve legacy role: "custom" when only changing fill style.
       const nextFill = styleSelect.value as FillChoice;
+      if (canvasDegraded && nextFill === "auto") {
+        styleSelect.value = "slate";
+        return;
+      }
+      persistedFill = nextFill;
       void sendMaskUpdate(activeRole, nextFill);
     });
 
@@ -408,16 +462,22 @@ export async function initPopupView(): Promise<void> {
       }
     });
 
+    // AUTO masks intentionally expose only the visibility eye toggle (no Redraw).
+    if (isAuto) {
+      li.append(roleSelect, styleSelect, scopeNode, eyeBtn);
+      return li;
+    }
+
+    const manualScope: "channel" | "session" = mask.scope === "session" ? "session" : "channel";
+
     const redrawBtn = document.createElement("button");
     redrawBtn.type = "button";
     redrawBtn.className = "kb-mask-action kb-mask-action--redraw";
     redrawBtn.disabled = !canRedraw;
-    redrawBtn.title = isAuto ? "Redraw and pin as manual" : "Redraw";
+    redrawBtn.title = "Redraw";
     redrawBtn.setAttribute(
       "aria-label",
-      isAuto
-        ? `Redraw and pin auto-detected ${roleDisplayName(mask.role)} mask ${index + 1}`
-        : `Redraw ${roleDisplayName(mask.role)} mask ${index + 1}`,
+      `Redraw ${roleDisplayName(mask.role)} mask ${index + 1}`,
     );
     redrawBtn.appendChild(createRedrawIconSvg());
     redrawBtn.addEventListener("click", async () => {
@@ -425,26 +485,25 @@ export async function initPopupView(): Promise<void> {
       setHoveredMaskHighlight(null);
       const chosenRole = activeRole;
       const chosenFill = styleSelect.value as FillChoice;
-      const { style, solidVariant } = fromFillChoice(
-        chosenRole === "eval" && chosenFill === "blur" ? "auto" : chosenFill,
-      );
+      const safeChoice: FillChoice =
+        chosenRole === "eval" && chosenFill === "blur"
+          ? canvasDegraded
+            ? "slate"
+            : "auto"
+          : chosenFill;
+      const { style, solidVariant } = fromFillChoice(safeChoice);
       const res = await sendMessageToActiveTab({
         type: "KB_START_SELECTION",
         role: chosenRole,
         style,
         solidVariant,
         replaceMaskId: mask.id,
-        replaceScope: mask.scope,
+        replaceScope: manualScope,
       });
       if (res?.ok) {
         window.close();
       }
     });
-
-    if (isAuto) {
-      li.append(roleSelect, styleSelect, scopeNode, eyeBtn, redrawBtn);
-      return li;
-    }
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
@@ -453,13 +512,12 @@ export async function initPopupView(): Promise<void> {
     delBtn.title = "Delete mask";
     delBtn.setAttribute("aria-label", `Delete ${roleDisplayName(mask.role)} mask ${index + 1}`);
     delBtn.addEventListener("click", async () => {
-      if (mask.scope === "auto") return;
       delBtn.disabled = true;
       setHoveredMaskHighlight(null);
       const res = await sendMessageToActiveTab<ContentResponse>({
         type: "KB_DELETE_MASK",
         maskId: mask.id,
-        scope: mask.scope,
+        scope: manualScope,
       });
       if (res && res.ok && "status" in res) {
         renderStatus(res.status);
@@ -475,12 +533,13 @@ export async function initPopupView(): Promise<void> {
   const clearConfirm = bindTwoClickConfirm(clearMasksBtn, {
     defaultLabel: "Clear",
     confirmLabel: "Confirm?",
-    defaultAriaLabel: "Clear all active masks",
-    confirmAriaLabel: "Click again to confirm clearing all active masks",
+    defaultAriaLabel: "Clear manual masks",
+    confirmAriaLabel: "Click again to confirm clearing manual masks",
     confirmClass: "kb-btn--confirm-danger",
     timeoutMs: 2000,
     onConfirm: async () => {
       clearMasksBtn.disabled = true;
+      scanRefreshAttempts = 0;
       setHoveredMaskHighlight(null);
       await sendMessageToActiveTab({ type: "KB_CLEAR_CHANNEL_MASKS" });
       await refreshStatus();
@@ -491,21 +550,33 @@ export async function initPopupView(): Promise<void> {
     clearConfirm.reset();
     maskListEl.textContent = "";
     const hasMasks = showList && status.masks.length > 0;
+    const manualMaskCount = showList
+      ? status.masks.filter((mask) => mask.scope !== "auto").length
+      : 0;
     maskListEl.hidden = !hasMasks;
     copyShareBtn.hidden = !hasMasks;
     clearMasksBtn.hidden = !hasMasks;
     if (!hasMasks) {
+      clearMasksBtn.disabled = true;
+      clearMasksBtn.title = "No manual masks to clear";
+      clearMasksBtn.setAttribute("aria-label", "No manual masks to clear");
       setHoveredMaskHighlight(null);
       return;
     }
 
     const canRedraw = status.state !== "pip_paused" && status.state !== "excluded_shorts";
     status.masks.forEach((mask, index) => {
-      maskListEl.appendChild(createMaskRow(mask, index, canRedraw));
+      maskListEl.appendChild(createMaskRow(mask, index, canRedraw, status.canvasReadback));
     });
 
     copyShareBtn.disabled = !status.shareCode;
-    clearMasksBtn.disabled = false;
+    const hasManualMasks = manualMaskCount > 0;
+    clearMasksBtn.disabled = !hasManualMasks;
+    clearMasksBtn.title = hasManualMasks ? "Clear manual masks" : "No manual masks to clear";
+    clearMasksBtn.setAttribute(
+      "aria-label",
+      hasManualMasks ? "Clear manual masks" : "No manual masks to clear",
+    );
   };
 
   const syncChannelRuleControl = (status: PageStatus | null): void => {
@@ -568,11 +639,10 @@ export async function initPopupView(): Promise<void> {
 
     currentSettings = status.settings;
     syncChannelRuleControl(status);
-    const canvasDegraded = status.canvasReadback !== "ok";
     syncTogglesFromSettings(
       status.settings,
       status.platform === "youtube" && !status.isEmbed,
-      canvasDegraded,
+      status.canvasReadback,
       status.channelRule,
     );
 
@@ -768,9 +838,6 @@ export async function initPopupView(): Promise<void> {
     }
     const res = await sendMessageToActiveTab({
       type: "KB_START_SELECTION",
-      role: "eval",
-      style: currentSettings.defaultMaskStyle,
-      solidVariant: currentSettings.defaultSolidVariant,
     });
     if (res?.ok) {
       window.close();
@@ -828,10 +895,12 @@ export async function initPopupView(): Promise<void> {
   };
 
   autoDetectCheckbox.addEventListener("change", () => {
+    if (autoDetectCheckbox.disabled) return;
     void updateQuickToggle({ autoDetectEnabled: autoDetectCheckbox.checked });
   });
 
   guessCheckbox.addEventListener("change", () => {
+    if (guessCheckbox.disabled) return;
     void updateQuickToggle({ guessEvalEnabled: guessCheckbox.checked });
   });
 

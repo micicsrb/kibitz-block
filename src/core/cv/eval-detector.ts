@@ -125,6 +125,17 @@ interface RawCandidate {
   rankScore: number;
 }
 
+/** Minimum normalized vertical overlap ratio (`yOverlap / min(hA, hB)`) for horizontal proximity conflict. */
+export const EVAL_BAR_PROXIMITY_MIN_VOVERLAP = 0.45;
+/** Minimum normalized horizontal edge-to-edge gap within which vertically aligned bars conflict. */
+export const EVAL_BAR_PROXIMITY_MIN_GAP_X = 0.04;
+/** Width multiplier defining the horizontal conflict gap (`max(0.04, max(wA, wB) * 3)`). */
+export const EVAL_BAR_PROXIMITY_WIDTH_MULT = 3;
+/** Minimum chessboard-box IoU treating two bar candidates as anchored to the same board. */
+const SAME_BOARD_IOU_THRESHOLD = 0.30;
+/** Minimum chessboard-box overlap over the smaller board area (`inter / min(areaA, areaB)`). */
+const SAME_BOARD_CONTAINMENT_THRESHOLD = 0.50;
+
 /**
  * Compute Intersection over Union (IoU) between two normalized rectangles.
  */
@@ -150,27 +161,48 @@ export function computeRectIou(a: NormalizedRect, b: NormalizedRect): number {
   return union > 0 ? inter / union : 0;
 }
 
-function computePixelBoxIou(
-  ax0: number,
-  ay0: number,
-  ax1: number,
-  ay1: number,
-  bx0: number,
-  by0: number,
-  bx1: number,
-  by1: number,
-): number {
-  const ix0 = Math.max(ax0, bx0);
-  const iy0 = Math.max(ay0, by0);
-  const ix1 = Math.min(ax1, bx1);
-  const iy1 = Math.min(ay1, by1);
+/**
+ * Check whether two vertical eval-bar rectangles sit inside each other's horizontal proximity
+ * conflict zone (strong vertical overlap AND a small edge-to-edge horizontal gap).
+ * Suppresses thin adjacent border/margin slits (IoU = 0) next to a real eval bar while safely
+ * preserving legitimate multi-board eval bars separated by a real chessboard width.
+ */
+export function areEvalBarsHorizontallyProximate(
+  a: NormalizedRect,
+  b: NormalizedRect,
+): boolean {
+  const minH = Math.min(a.h, b.h);
+  if (minH <= 0) return false;
+
+  const yOverlap = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  if (yOverlap / minH < EVAL_BAR_PROXIMITY_MIN_VOVERLAP) {
+    return false;
+  }
+
+  const gapX = Math.max(0, Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w)));
+  const maxGapX = Math.max(
+    EVAL_BAR_PROXIMITY_MIN_GAP_X,
+    Math.max(a.w, b.w) * EVAL_BAR_PROXIMITY_WIDTH_MULT,
+  );
+  return gapX <= maxGapX;
+}
+
+function isSameDetectedBoard(a: AdjacentBoardMatch, b: AdjacentBoardMatch): boolean {
+  const ix0 = Math.max(a.boardX0, b.boardX0);
+  const iy0 = Math.max(a.boardY0, b.boardY0);
+  const ix1 = Math.min(a.boardX1, b.boardX1);
+  const iy1 = Math.min(a.boardY1, b.boardY1);
   const iw = Math.max(0, ix1 - ix0 + 1);
   const ih = Math.max(0, iy1 - iy0 + 1);
   const inter = iw * ih;
-  if (inter <= 0) return 0;
-  const areaA = Math.max(1, (ax1 - ax0 + 1) * (ay1 - ay0 + 1));
-  const areaB = Math.max(1, (bx1 - bx0 + 1) * (by1 - by0 + 1));
-  return inter / (areaA + areaB - inter);
+  if (inter <= 0) return false;
+
+  const areaA = Math.max(1, (a.boardX1 - a.boardX0 + 1) * (a.boardY1 - a.boardY0 + 1));
+  const areaB = Math.max(1, (b.boardX1 - b.boardX0 + 1) * (b.boardY1 - b.boardY0 + 1));
+  const iou = inter / (areaA + areaB - inter);
+  const containment = inter / Math.min(areaA, areaB);
+
+  return iou >= SAME_BOARD_IOU_THRESHOLD || containment >= SAME_BOARD_CONTAINMENT_THRESHOLD;
 }
 
 /**
@@ -1830,30 +1862,23 @@ export function detectEvalBars(
     );
     if (!rect) continue;
 
-    let overlapsExisting = false;
+    let conflictsWithExisting = false;
     for (let k = 0; k < kept.length; k++) {
       const prev = kept[k]!;
       const prevRect = detections[k]!.rect;
 
       const barIou = computeRectIou(rect, prevRect);
-      const boardIou = computePixelBoxIou(
-        cand.board.boardX0,
-        cand.board.boardY0,
-        cand.board.boardX1,
-        cand.board.boardY1,
-        prev.board.boardX0,
-        prev.board.boardY0,
-        prev.board.boardX1,
-        prev.board.boardY1,
-      );
-
-      if (barIou > 0.20 || boardIou > 0.35) {
-        overlapsExisting = true;
+      if (
+        barIou > 0.20 ||
+        isSameDetectedBoard(cand.board, prev.board) ||
+        areEvalBarsHorizontallyProximate(rect, prevRect)
+      ) {
+        conflictsWithExisting = true;
         break;
       }
     }
 
-    if (overlapsExisting) continue;
+    if (conflictsWithExisting) continue;
 
     kept.push(cand);
     detections.push({

@@ -511,6 +511,10 @@ body {
   cursor: default;
 }
 
+.kb-mask-select option:disabled {
+  color: #64748b;
+}
+
 .kb-mask-scope {
   flex: 1;
   min-width: 0;
