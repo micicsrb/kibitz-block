@@ -5,7 +5,7 @@
 <h1 align="center">KibitzBlock</h1>
 
 <p align="center">
-  Enjoy YouTube and Twitch chess broadcasts and sharpen your positional judgment without baked-in engine spoilers, 100% locally in your browser.
+  Enjoy YouTube and Twitch chess broadcasts and sharpen your skills without baked-in engine spoilers, 100% locally in your browser.
 </p>
 
 <p align="center">
