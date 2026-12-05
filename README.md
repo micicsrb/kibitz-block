@@ -5,8 +5,7 @@
 <h1 align="center">KibitzBlock</h1>
 
 <p align="center">
-  Enjoy chess and improve your game without baked-in engine spoilers.<br>
-  Supports YouTube and Twitch. Runs 100% locally.
+  Hide chess evaluation bars on YouTube and Twitch. Hold to peek, guess the eval, or hide video progress. Runs 100% locally.
 </p>
 
 <p align="center">
@@ -29,7 +28,7 @@
       <td align="center">
         <img src="docs/screenshots/before.png" width="100%" alt="Chess broadcast with a visible evaluation bar spoiling the position" />
         <br />
-        <sub>Baked-in eval bar immediately gives away who is winning.</sub>
+        <sub>Exposed eval bar immediately gives away who is winning.</sub>
       </td>
       <td align="center">
         <img src="docs/screenshots/after.png" width="100%" alt="Same chess broadcast with KibitzBlock automatically masking the eval bar with a background-matched fill" />

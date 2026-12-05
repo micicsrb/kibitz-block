@@ -75,7 +75,7 @@ describe("release & store-readiness invariants", () => {
       "README.md",
       "PRIVACY.md",
       "CONTRIBUTING.md",
-      "STORE_LISTING.md",
+      "docs/STORE_LISTING.md",
       ".github/FUNDING.yml",
     ];
 

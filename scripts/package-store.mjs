@@ -46,10 +46,10 @@ const SOURCE_ALLOWED_FILES = [
   "PRIVACY.md",
   "CONTRIBUTING.md",
   "LICENSE",
-  "STORE_LISTING.md",
-  "PLAN.md",
   "AGENTS.md",
-  "PROGRESS.md",
+  "docs/STORE_LISTING.md",
+  "docs/PLAN.md",
+  "docs/PROGRESS.md",
 ];
 
 const IGNORED_FILE_NAMES = new Set([".DS_Store", "Thumbs.db", "Desktop.ini"]);
@@ -416,7 +416,7 @@ function main() {
       "README.md",
       "PRIVACY.md",
       "CONTRIBUTING.md",
-      "STORE_LISTING.md",
+      "docs/STORE_LISTING.md",
       "LICENSE",
     ],
   });

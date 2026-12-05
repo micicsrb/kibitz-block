@@ -12,7 +12,7 @@ Open an issue on [GitHub Issues](https://github.com/micicsrb/kibitz-block/issues
 
 ## Architecture Rules
 
-Before writing code, please read [`AGENTS.md`](./AGENTS.md) and [`PLAN.md`](./PLAN.md). Key invariants enforced in CI:
+Before writing code, please read [`AGENTS.md`](./AGENTS.md) and [`docs/PLAN.md`](./docs/PLAN.md). Key invariants enforced in CI:
 
 1. **Pure `src/core/` Isolation:** Every file under `src/core/` must stay 100% pure TypeScript with zero browser, DOM, WebExtension (`chrome`/`browser`), or Node built-in imports. Pixel functions accept plain `FrameBuffer` structs so tests run natively in Node without DOM shims. This is enforced automatically by `tests/core-purity.test.ts`.
 2. **Zero Runtime Dependencies:** Keep `dependencies` empty in `package.json`. Use plain strict TypeScript, native WebExtension APIs via `src/platforms/webext/api.ts`, and Shadow DOM encapsulation for injected UI.

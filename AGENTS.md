@@ -1,6 +1,6 @@
 # AGENTS.md — KibitzBlock Engineering Rules & Session Contract
 
-Every human contributor and AI coding agent working in this repository MUST follow these rules without exception. Read `PLAN.md` and `PROGRESS.md` at the start of every session before writing or modifying files.
+Every human contributor and AI coding agent working in this repository MUST follow these rules without exception. Read `docs/PLAN.md` and `docs/PROGRESS.md` at the start of every session before writing or modifying files.
 
 ---
 
@@ -30,7 +30,7 @@ Every human contributor and AI coding agent working in this repository MUST foll
 
 ## 3. Strict Stage Gating & Verification Protocol
 
-- **Stay Inside the Active Stage:** Check `PROGRESS.md` for the active stage. Never build or scaffold runtime features belonging to future stages.
+- **Stay Inside the Active Stage:** Check `docs/PROGRESS.md` for the active stage. Never build or scaffold runtime features belonging to future stages.
 - **Mandatory Stage Completion Checks:** Every implementation stage (Stages 1–5) MUST end by executing and passing all three commands with zero errors:
   1. `npm run typecheck`
   2. `npm test`
@@ -39,13 +39,13 @@ Every human contributor and AI coding agent working in this repository MUST foll
 
 ---
 
-## 4. Identity, Attribution, Git & `PROGRESS.md` Discipline
+## 4. Identity, Attribution, Git & `docs/PROGRESS.md` Discipline
 
 - **Copyright & Author Privacy Invariant:**
   - Always use `Copyright (C) 2026 micicsrb and KibitzBlock contributors` (and `micicsrb and KibitzBlock contributors` for attribution notices).
   - Never write the author's legal name or personal email anywhere in code, comments, documentation, manifests, test fixtures, or commit messages.
   - Keep repository-local Git identity set to `user.name = "micicsrb"` and `user.email = "64493205+micicsrb@users.noreply.github.com"` (`--local` only; never modify `--global` Git config).
-- **Update `PROGRESS.md`:** Update stage status (`In Progress` -> `In Review` -> `Completed`) and deliverables in `PROGRESS.md` at the end of each stage.
+- **Update `docs/PROGRESS.md`:** Update stage status (`In Progress` -> `In Review` -> `Completed`) and deliverables in `docs/PROGRESS.md` at the end of each stage.
 - **Human-Gated Commits Only:** NEVER run `git commit` until AFTER the user explicitly confirms that the current stage's review / manual gate passed.
 - **Conventional Commits:** Use clean Conventional Commit messages (`chore:`, `feat:`, `fix:`, `test:`, `docs:`) scoped to the completed stage.
 - **No Unsolicited Pushes:** NEVER run `git push`, create remote branches, or open pull requests unless explicitly instructed by the user.
