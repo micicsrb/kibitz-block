@@ -10,7 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/micicsrb/kibitz-block/actions/workflows/ci.yml"><img src="https://github.com/micicsrb/kibitz-block/actions/workflows/ci.yml/badge.svg" alt="CI status" /></a>
+  <a href="https://addons.mozilla.org/en-US/firefox/addon/kibitzblock/"><img src="https://img.shields.io/amo/v/kibitzblock?style=flat-square&label=Firefox%20Add-ons&logo=firefox-browser&logoColor=white&color=ff7139" alt="Install on Firefox Add-ons" /></a>
+  <a href="https://github.com/micicsrb/kibitz-block/releases/latest"><img src="https://img.shields.io/github/v/release/micicsrb/kibitz-block?style=flat-square&label=Release&color=10b981" alt="Latest release" /></a>
+  <a href="https://github.com/micicsrb/kibitz-block/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/micicsrb/kibitz-block/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-3b82f6?style=flat-square" alt="License: GNU GPLv3" /></a>
   <a href="https://ko-fi.com/micicsrb"><img src="https://img.shields.io/badge/support-Ko--fi-f59e0b?style=flat-square" alt="Support on Ko-fi" /></a>
 </p>
@@ -32,98 +34,136 @@
       <td align="center">
         <img src="docs/screenshots/after.png" width="100%" alt="Same chess broadcast with KibitzBlock automatically masking the eval bar with a background-matched fill" />
         <br />
-        <sub>Auto-detected and matched to the backdrop with zero board overlap.</sub>
+        <sub>Eval bar auto-detected and matched to the backdrop.</sub>
       </td>
     </tr>
   </tbody>
 </table>
 
 <details>
-  <summary>More screenshots (Guess the Eval &amp; Popup)</summary>
+  <summary>More screenshots &amp; demo (Wake/Pause, Guess the Eval &amp; Popup)</summary>
   <br />
   <table>
     <thead>
       <tr>
-        <th align="center" width="52%">Guess the Eval (5-Step Trainer)</th>
+        <th align="center">1-Click Wake / Pause</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td align="center">
+          <img src="docs/screenshots/wake-pause.gif" width="100%" alt="Toggling Wake and Pause in the KibitzBlock popup to instantly mask and unmask the evaluation bar" />
+          <br />
+          <sub>Toggle masking on or off for the current video without changing your saved channel rule.</sub>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <table>
+    <thead>
+      <tr>
         <th align="center" width="48%">Toolbar Popup</th>
+        <th align="center" width="52%">Guess the Eval</th>
       </tr>
     </thead>
     <tbody>
       <tr>
         <td align="center" valign="top">
-          <img src="docs/screenshots/guess-eval.png" width="100%" alt="Guess the Eval 5-step picker prompting +- to -+ before revealing the eval bar" />
-          <br />
-          <sub>Call the position (<code>1</code>-<code>5</code>) before the bar reveals.</sub>
-        </td>
-        <td align="center" valign="top">
           <img src="docs/screenshots/popup.png" width="320" alt="KibitzBlock toolbar popup showing Smart Auto status, channel rules, auto-detected mask controls, and quick toggles" />
           <br />
           <sub>Channel rules, mask styles, and quick toggles in one compact popup.</sub>
+        </td>
+        <td align="center" valign="top">
+          <img src="docs/screenshots/guess-eval.png" width="100%" alt="Guess the Eval 5-step picker prompting +- to -+ before revealing the eval bar" />
+          <br />
+          <sub>Call the position (<code>1</code>-<code>5</code>) before the bar reveals.</sub>
         </td>
       </tr>
     </tbody>
   </table>
 </details>
 
+## Installation
+
+### Firefox (140+)
+
+<p>
+  <a href="https://addons.mozilla.org/en-US/firefox/addon/kibitzblock/">
+    <img src="https://img.shields.io/badge/Get_it_for_Firefox-FF7139?style=for-the-badge&logo=firefox-browser&logoColor=white" alt="Get KibitzBlock for Firefox" />
+  </a>
+</p>
+
+Install in one click from [**Firefox Add-ons**](https://addons.mozilla.org/en-US/firefox/addon/kibitzblock/), pin KibitzBlock to your toolbar, and refresh any open YouTube or Twitch tab.
+
+### Chrome, Edge, and Brave (116+)
+
+*Chrome Web Store listing planned next.* Until it is live, you can install the pre-built package in ~30 seconds (or follow the [**visual step-by-step guide with screenshots**](https://ko-fi.com/post/How-to-Install-KibitzBlock-Chrome-Edge-Brave-J3E82BN4FJ)):
+
+1. Download `kibitz-block-...-chrome.zip` from the [**latest GitHub Release**](https://github.com/micicsrb/kibitz-block/releases/latest).
+2. Unzip it to a permanent folder (e.g., `Documents/KibitzBlock`); do not move or delete this folder after installing.
+3. Open `chrome://extensions` (`edge://extensions` or `brave://extensions`), turn on **Developer mode**, click **Load unpacked**, and select the unzipped folder.
+4. Pin KibitzBlock to your toolbar and refresh any open YouTube or Twitch tab.
+
+> **Brave note:** If Brave's strict fingerprinting shield pauses local Auto-Detect, click the Shields icon on YouTube/Twitch and relax **Block fingerprinting** for that site (manual masks work either way).
+
+## Quick Start
+
+1. **Watch normally:** On chess videos and streams, KibitzBlock detects and hides the evaluation bar automatically (and stays idle on non-chess content).
+2. **Peek anytime:** Hold `E` or click a mask to reveal it briefly. On multi-board streams, only the board under your cursor reveals.
+3. **Customize:** Click the toolbar icon to set channel rules (`Default`, `Always`, `Ignore`), turn on **Guess the Eval**, or draw manual masks over engine lines.
+
 ## Features
 
-- **Local Auto-Detection & Camera-Cut Fade-Out:** Detects vertical evaluation bars locally on downscaled frames (plus curated verified layouts for 20 major chess channels), fades masks out during commentator camera cuts, and restores them as soon as the board returns.
-- **Guess the Eval (5-Step Trainer):** Optional stateless prompt (`+-`, `±`, `=`, `∓`, `-+`) before revealing an eval bar, graded locally from pixel proportions with accessible color + symbol feedback to train your own evaluation sense.
-- **Multi-Board Cursor-Targeted Peek:** Hold `E` (remappable) or click a masked bar to peek briefly, targeting only the hovered board on dual-board broadcasts. Hotkeys stay input-safe while typing in chat, comments, or search, with opt-in hover-to-peek.
-- **Click-to-Snap & Blurred Engine Lines:** Click once to snap tightly onto eval bars without encroaching on the chessboard, or drag custom multi-box masks. Choose background-matched `Match` fills, `Slate`, `Black`, or `Frosted Blur` (restricted to non-eval boxes like Stockfish lines so eval ratios never leak).
-- **YouTube Progress-Bar Shield:** Optional toggle hiding the YouTube scrubber, chapters, and video duration so remaining time never spoils sudden checkmates or resignations.
-- **Smart Auto Dormancy & Channel Rules:** Stays completely idle on non-chess videos by default, with per-channel `Default`, `Always`, and `Ignore` rules plus 1-click session `Pause`/`Wake`.
-- **Streamer / Coach Mode:** Suppresses hover outlines, peek affordances, prompts, and toasts for clean OBS capture or live coaching screen shares.
-- **Preset Share Codes (`KB1:`):** Export and import compact, schema-validated per-channel mask layouts.
-- **Graceful Privacy-Shield Fallback:** Detects randomized or protected canvas readback (Brave Strict Shields, Firefox `privacy.resistFingerprinting`, or protected streams) and falls back cleanly to manual `Slate` masks.
+- **Auto-Detection & Camera Cuts:** Finds vertical evaluation bars on the fly, fades masks out during commentator camera cuts, and restores them as soon as the board returns.
+- **Guess the Eval:** Optional prompt (`+-`, `±`, `=`, `∓`, `-+`) before revealing the bar, graded locally from the video frame so you can practice judging positions yourself.
+- **Instant Peek & Multi-Board Support:** Hold `E` (remappable) or click a mask to peek (or enable hover-to-peek). Targets only the hovered board on dual-board broadcasts, and never fires while typing in chat, comments, or search.
+- **Click-to-Snap & Custom Masks:** Click once to snap tightly onto the highlighted area, or drag custom boxes over Stockfish lines and clocks. Pick background-matched `Match`, `Slate`, `Black`, or `Blur` (non-eval boxes only, so the eval bar's black/white split can't bleed through).
+- **YouTube Progress-Bar Shield:** Optionally hides the timeline scrubber, chapters, and video duration so remaining time doesn't spoil checkmates or resignations.
+- **Smart Auto & Channel Rules:** Stays idle on non-chess videos by default. Override any channel with `Default`, `Always`, or `Ignore`, or use one-click `Pause`/`Wake` for the current session only.
+- **Streamer / Coach Mode:** Hides hover outlines, peek prompts, and on-screen notifications for clean OBS capture or live coaching screen shares.
+- **Shareable Layouts:** Export and import compact text codes to share per-channel mask setups.
+- **Privacy-Shield Fallback:** If strict anti-fingerprinting settings (Brave Strict Shields, Firefox `privacy.resistFingerprinting`) or protected streams block video pixel access, KibitzBlock switches cleanly to manual `Slate` masks.
 
-**Supported Platforms:** YouTube (`youtube.com`, `m.youtube.com`), Twitch (`twitch.tv`, `m.twitch.tv`), and scoped session-only embeds (`youtube.com/embed/*`, `www.youtube-nocookie.com/embed/*`, `player.twitch.tv/*`). Disabled on YouTube Shorts (`/shorts/*`), Picture-in-Picture (PiP), and Twitch Clips (`clips.twitch.tv/*`).
+*Auto-Detect missed a broadcast layout?* [Open an issue with a screenshot](https://github.com/micicsrb/kibitz-block/issues) so I can improve it.
+
+**Supported Platforms:** Desktop browsers on YouTube (`youtube.com`, `m.youtube.com`), Twitch (`twitch.tv`, `m.twitch.tv`), and embedded players (`youtube.com/embed/*`, `www.youtube-nocookie.com/embed/*`, `player.twitch.tv/*`, session-only). Disabled on YouTube Shorts, Picture-in-Picture (PiP), and Twitch Clips.
 
 ## Privacy
 
-KibitzBlock collects **zero** user data, runs **zero** telemetry or analytics, and makes **zero** outbound network requests. All frame sampling runs locally in memory and video pixels never leave your device.
+KibitzBlock collects **zero** user data, runs **zero** analytics or telemetry, and makes **zero** network requests. Detection runs entirely in memory using lightweight pixel heuristics (no bundled ML models), so video frames never leave your browser.
 
-See the full breakdown of storage and minimal permissions in [`PRIVACY.md`](./PRIVACY.md).
+See [`PRIVACY.md`](./PRIVACY.md) for the full breakdown of local storage and permissions.
 
-## Installation
+## Development
 
-### Browser Stores
-
-<!-- Replace with live store links once Chrome Web Store and Firefox Add-ons listings are approved -->
-- **Chrome Web Store:** Coming soon
-- **Firefox Add-ons (AMO):** Coming soon
-
-### Load Locally from Source
-
-Requires **Node.js 22+**.
+Written in strict TypeScript with `esbuild` and `vitest`, zero runtime dependencies, and no bundled ML weights. Requires **Node.js 22+**.
 
 ```bash
 git clone https://github.com/micicsrb/kibitz-block.git
 cd kibitz-block
-npm ci
-npm run build
+npm ci                 # Install devDependencies
+npm run typecheck      # Type-check with strict TypeScript
+npm test               # Run unit, packaging, and synthetic detection tests
+npm run build          # Build dist/chrome/ and dist/firefox/
+npm run package        # Build release zips for Chrome, Firefox, and AMO source review
 ```
+
+### Load a Local Build
 
 - **Chrome / Edge / Brave:** Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `dist/chrome/`.
 - **Firefox (140+):** Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and select `dist/firefox/manifest.json`.
 
-## Development
-
-Built with strict TypeScript, `esbuild`, and `vitest` with zero runtime npm dependencies.
-
-```bash
-npm ci                 # Install devDependencies
-npm run typecheck      # Strict TypeScript check
-npm test               # Unit, core-purity, release-invariant, and synthetic CV tests
-npm run build          # Build dist/chrome/ and dist/firefox/
-npm run package        # Build and verify deterministic Chrome, Firefox, and AMO source zips in release/
-```
-
-For local offline CV annotation and benchmarking (`npm run label-fixtures`, `npm run cv:bench`), see [`fixtures/README.md`](./fixtures/README.md). To report bugs or contribute fixes, see [`CONTRIBUTING.md`](./CONTRIBUTING.md) or [GitHub Issues](https://github.com/micicsrb/kibitz-block/issues).
+For offline CV annotation and benchmarking (`npm run label-fixtures`, `npm run cv:bench`), see [`fixtures/README.md`](./fixtures/README.md). To report bugs or contribute fixes, see [`CONTRIBUTING.md`](./CONTRIBUTING.md) or [GitHub Issues](https://github.com/micicsrb/kibitz-block/issues).
 
 ## Support
 
-KibitzBlock is free and open source. Voluntary support is always welcome on [Ko-fi](https://ko-fi.com/micicsrb).
+KibitzBlock is free and open source. If you find it useful, voluntary tips are always welcome.
+
+<p>
+  <a href="https://ko-fi.com/micicsrb">
+    <img src="https://img.shields.io/badge/Support_on_Ko--fi-F59E0B?style=for-the-badge&logo=ko-fi&logoColor=white" alt="Support KibitzBlock on Ko-fi" />
+  </a>
+</p>
 
 ## License
 
