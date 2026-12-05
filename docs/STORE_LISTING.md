@@ -84,11 +84,11 @@ KibitzBlock hides chess evaluation bars and engine spoilers on YouTube and Twitc
 
 ## Microsoft Edge Add-ons Status & Checklist
 
-- **Status:** Submitted (pending review). Chrome Web Store listing is planned next; Firefox Add-ons is live.
-- **Package:** Submit `release/kibitz-block-v1.0.1-chrome.zip` (Chromium MV3 build, `minimum_chrome_version: "116"`).
-- **Listing copy:** Reuse the unified 122-character short description, plain-text detailed description, and Privacy Policy URL (`https://github.com/micicsrb/kibitz-block/blob/main/PRIVACY.md`) above.
+- **Status:** **Live** ([Microsoft Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/kibitzblock/djheklcoeeegbfaiggjahjolhdklanej)). Firefox Add-ons is also live; Chrome Web Store listing is planned next.
+- **Listing URL:** `https://microsoftedge.microsoft.com/addons/detail/kibitzblock/djheklcoeeegbfaiggjahjolhdklanej`
+- **Package:** `release/kibitz-block-v1.0.1-chrome.zip` (Chromium MV3 build, `minimum_chrome_version: "116"`).
+- **Listing copy:** Uses the unified 122-character short description, plain-text detailed description, and Privacy Policy URL (`https://github.com/micicsrb/kibitz-block/blob/main/PRIVACY.md`) above.
 - **Certification notes:** Local-only execution, zero telemetry, zero remote code, `storage` + YouTube/Twitch host permissions only.
-- **Post-approval follow-up:** Add the Microsoft Edge Add-ons badge and one-click install link to `README.md`.
 
 ---
 

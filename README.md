@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="https://addons.mozilla.org/en-US/firefox/addon/kibitzblock/"><img src="https://img.shields.io/amo/v/kibitzblock?style=flat-square&label=Firefox%20Add-ons&logo=firefox-browser&logoColor=white&color=ff7139" alt="Install on Firefox Add-ons" /></a>
+  <a href="https://microsoftedge.microsoft.com/addons/detail/kibitzblock/djheklcoeeegbfaiggjahjolhdklanej"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fmicrosoftedge.microsoft.com%2Faddons%2Fgetproductdetailsbycrxid%2Fdjheklcoeeegbfaiggjahjolhdklanej&query=%24.version&prefix=v&style=flat-square&label=Edge%20Add-ons&color=0078d7" alt="Install on Microsoft Edge Add-ons" /></a>
   <a href="https://github.com/micicsrb/kibitz-block/releases/latest"><img src="https://img.shields.io/github/v/release/micicsrb/kibitz-block?style=flat-square&label=Release&color=10b981" alt="Latest release" /></a>
   <a href="https://github.com/micicsrb/kibitz-block/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/micicsrb/kibitz-block/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-3b82f6?style=flat-square" alt="License: GNU GPLv3" /></a>
@@ -84,23 +85,29 @@
 
 ## Installation
 
-### Firefox (140+)
+### Firefox (140+) & Microsoft Edge (116+)
 
 <p>
   <a href="https://addons.mozilla.org/en-US/firefox/addon/kibitzblock/">
     <img src="https://img.shields.io/badge/Get_it_for_Firefox-FF7139?style=for-the-badge&logo=firefox-browser&logoColor=white" alt="Get KibitzBlock for Firefox" />
   </a>
+  <a href="https://microsoftedge.microsoft.com/addons/detail/kibitzblock/djheklcoeeegbfaiggjahjolhdklanej">
+    <img src="https://img.shields.io/badge/Get_it_for_Microsoft_Edge-0078D7?style=for-the-badge" alt="Get KibitzBlock for Microsoft Edge" />
+  </a>
 </p>
 
-Install in one click from [**Firefox Add-ons**](https://addons.mozilla.org/en-US/firefox/addon/kibitzblock/), pin KibitzBlock to your toolbar, and refresh any open YouTube or Twitch tab.
+- **Firefox:** 1-click install from [**Firefox Add-ons**](https://addons.mozilla.org/en-US/firefox/addon/kibitzblock/).
+- **Microsoft Edge:** 1-click install from [**Microsoft Edge Add-ons**](https://microsoftedge.microsoft.com/addons/detail/kibitzblock/djheklcoeeegbfaiggjahjolhdklanej).
 
-### Chrome, Edge, and Brave (116+)
+After installing, pin KibitzBlock to your toolbar and refresh any open YouTube or Twitch tab.
 
-*Microsoft Edge Add-ons listing is submitted (pending review), and Chrome Web Store is planned next.* Until those store listings are live, you can install the pre-built package in ~30 seconds (or follow the [**visual step-by-step guide with screenshots**](https://ko-fi.com/post/How-to-Install-KibitzBlock-Chrome-Edge-Brave-J3E82BN4FJ)):
+### Chrome, Brave, Vivaldi, Opera & Other Chromium Browsers (116+)
+
+*Chrome Web Store listing is planned next (which will bring 1-click installs to all Chromium browsers).* Until it is live, you can install the pre-built package in ~30 seconds (or follow the [**visual step-by-step guide with screenshots**](https://ko-fi.com/post/How-to-Install-KibitzBlock-Chrome-Edge-Brave-J3E82BN4FJ)):
 
 1. Download `kibitz-block-...-chrome.zip` from the [**latest GitHub Release**](https://github.com/micicsrb/kibitz-block/releases/latest).
 2. Unzip it to a permanent folder (e.g., `Documents/KibitzBlock`); do not move or delete this folder after installing.
-3. Open `chrome://extensions` (`edge://extensions` or `brave://extensions`), turn on **Developer mode**, click **Load unpacked**, and select the unzipped folder.
+3. Open `chrome://extensions` (or `brave://extensions`, `vivaldi://extensions`, `opera://extensions`), turn on **Developer mode**, click **Load unpacked**, and select the unzipped folder.
 4. Pin KibitzBlock to your toolbar and refresh any open YouTube or Twitch tab.
 
 > **Brave note:** If Brave's strict fingerprinting shield pauses local Auto-Detect, click the Shields icon on YouTube/Twitch and relax **Block fingerprinting** for that site (manual masks work either way).
@@ -149,7 +156,7 @@ npm run package        # Build release zips for Chrome, Firefox, and AMO source 
 
 ### Load a Local Build
 
-- **Chrome / Edge / Brave:** Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `dist/chrome/`.
+- **Chrome / Edge / Brave / Vivaldi / Opera:** Open `chrome://extensions` (or your browser's extensions page), enable **Developer mode**, click **Load unpacked**, and select `dist/chrome/`.
 - **Firefox (140+):** Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and select `dist/firefox/manifest.json`.
 
 For offline CV annotation and benchmarking (`npm run label-fixtures`, `npm run cv:bench`), see [`fixtures/README.md`](./fixtures/README.md). To report bugs or contribute fixes, see [`CONTRIBUTING.md`](./CONTRIBUTING.md) or [GitHub Issues](https://github.com/micicsrb/kibitz-block/issues).
