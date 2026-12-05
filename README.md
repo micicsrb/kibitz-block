@@ -96,7 +96,7 @@ Install in one click from [**Firefox Add-ons**](https://addons.mozilla.org/en-US
 
 ### Chrome, Edge, and Brave (116+)
 
-*Chrome Web Store listing planned next.* Until it is live, you can install the pre-built package in ~30 seconds (or follow the [**visual step-by-step guide with screenshots**](https://ko-fi.com/post/How-to-Install-KibitzBlock-Chrome-Edge-Brave-J3E82BN4FJ)):
+*Microsoft Edge Add-ons listing is submitted (pending review), and Chrome Web Store is planned next.* Until those store listings are live, you can install the pre-built package in ~30 seconds (or follow the [**visual step-by-step guide with screenshots**](https://ko-fi.com/post/How-to-Install-KibitzBlock-Chrome-Edge-Brave-J3E82BN4FJ)):
 
 1. Download `kibitz-block-...-chrome.zip` from the [**latest GitHub Release**](https://github.com/micicsrb/kibitz-block/releases/latest).
 2. Unzip it to a permanent folder (e.g., `Documents/KibitzBlock`); do not move or delete this folder after installing.

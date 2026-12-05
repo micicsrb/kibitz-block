@@ -1,6 +1,6 @@
 # KibitzBlock v1.0.1 Store Listing & Review Metadata
 
-Ready-to-paste copy and reviewer metadata for the Chrome Web Store and Mozilla Add-ons (AMO).
+Ready-to-paste copy and reviewer metadata for the Chrome Web Store, Microsoft Edge Add-ons, and Mozilla Add-ons (AMO).
 
 ---
 
@@ -13,13 +13,13 @@ Ready-to-paste copy and reviewer metadata for the Chrome Web Store and Mozilla A
 ### Short Description (122 / 132 characters)
 
 ```text
-Hide baked-in chess evaluation bars and engine spoilers on YouTube and Twitch locally. Zero telemetry, zero network calls.
+Hide chess evaluation bars on YouTube and Twitch. Hold to peek, guess the eval, or hide video progress. Runs 100% locally.
 ```
 
 ### Detailed Description (Plain Text)
 
 ```text
-Hide baked-in chess evaluation bars and engine spoilers on YouTube and Twitch without leaving your video player. KibitzBlock runs 100% locally in your browser with zero telemetry and zero network calls.
+Hide chess evaluation bars on YouTube and Twitch. Hold to peek, guess the eval, or hide video progress. Runs 100% locally with zero telemetry and zero network calls.
 
 KEY FEATURES
 • Automatic Eval Bar Detection: Locally detects vertical chess evaluation bars on YouTube and Twitch videos (plus curated layouts for 20 popular chess channels) and fades masks out cleanly during commentator camera cuts.
@@ -60,7 +60,7 @@ Version 1.0.1: Fixed Firefox content-script pixel readback on YouTube and Twitch
 ### Single-Purpose Statement
 
 ```text
-KibitzBlock hides baked-in chess evaluation bars and engine spoilers on YouTube and Twitch video players entirely locally in the browser.
+KibitzBlock hides chess evaluation bars and engine spoilers on YouTube and Twitch video players entirely locally in the browser.
 ```
 
 ### Permission Justifications
@@ -79,6 +79,16 @@ KibitzBlock hides baked-in chess evaluation bars and engine spoilers on YouTube 
 
 - KibitzBlock does **not** collect or transmit any personal or user data to the developer or any third party.
 - User preferences and manual per-channel mask coordinates are stored via the browser's `chrome.storage.sync` API (which Chrome may sync through the user's own Google account when Chrome Sync is enabled). Auto-detected ROI caches and local flags remain strictly in `chrome.storage.local`.
+
+---
+
+## Microsoft Edge Add-ons Status & Checklist
+
+- **Status:** Submitted (pending review). Chrome Web Store listing is planned next; Firefox Add-ons is live.
+- **Package:** Submit `release/kibitz-block-v1.0.1-chrome.zip` (Chromium MV3 build, `minimum_chrome_version: "116"`).
+- **Listing copy:** Reuse the unified 122-character short description, plain-text detailed description, and Privacy Policy URL (`https://github.com/micicsrb/kibitz-block/blob/main/PRIVACY.md`) above.
+- **Certification notes:** Local-only execution, zero telemetry, zero remote code, `storage` + YouTube/Twitch host permissions only.
+- **Post-approval follow-up:** Add the Microsoft Edge Add-ons badge and one-click install link to `README.md`.
 
 ---
 

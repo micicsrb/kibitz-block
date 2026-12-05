@@ -3,7 +3,7 @@
   "version": "1.0.1",
   "private": true,
   "type": "module",
-  "description": "Hide baked-in chess evaluation bars and engine spoilers on YouTube and Twitch locally, with zero telemetry.",
+  "description": "Hide chess evaluation bars on YouTube and Twitch. Hold to peek, guess the eval, or hide video progress. Runs 100% locally.",
   "license": "GPL-3.0-or-later",
   "author": "micicsrb and KibitzBlock contributors",
   "engines": {
