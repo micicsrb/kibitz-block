@@ -28,6 +28,19 @@ const TONE_ARIA_LABELS: Readonly<Record<Exclude<EvalOutlineTone, "neutral">, str
   red: "Off target",
 };
 
+function renderEvalSymbol(target: HTMLElement, symbol: EvalSymbol): void {
+  if (symbol === "∓") {
+    target.textContent = "";
+    const flipped = document.createElement("span");
+    flipped.className = "kb-glyph-flip";
+    flipped.setAttribute("aria-hidden", "true");
+    flipped.textContent = "±";
+    target.appendChild(flipped);
+    return;
+  }
+  target.textContent = symbol;
+}
+
 export interface GuessPickerCallbacks {
   onPick: (maskId: string, guess: EvalSymbol) => void;
   onClose: () => void;
@@ -96,7 +109,7 @@ export class GuessEvalPicker {
 
       const symSpan = document.createElement("span");
       symSpan.className = "kb-guess-sym";
-      symSpan.textContent = symbol;
+      renderEvalSymbol(symSpan, symbol);
 
       const keySpan = document.createElement("span");
       keySpan.className = "kb-guess-key";
@@ -196,7 +209,17 @@ export class GuessEvalPicker {
       : `kb-grade-ring kb-grade-ring--${tone} kb-grade-ring--visible`;
 
     const glyph = TONE_GLYPHS[tone];
-    this.gradeBadgeEl.textContent = actualBucket ? `${glyph} ${actualBucket}` : glyph;
+    this.gradeBadgeEl.textContent = "";
+    const toneSpan = document.createElement("span");
+    toneSpan.setAttribute("aria-hidden", "true");
+    toneSpan.textContent = glyph;
+    this.gradeBadgeEl.appendChild(toneSpan);
+    if (actualBucket) {
+      const bucketSpan = document.createElement("span");
+      bucketSpan.setAttribute("aria-hidden", "true");
+      renderEvalSymbol(bucketSpan, actualBucket);
+      this.gradeBadgeEl.appendChild(bucketSpan);
+    }
     this.gradeBadgeEl.setAttribute(
       "aria-label",
       actualBucket ? `${TONE_ARIA_LABELS[tone]}: ${actualBucket}` : TONE_ARIA_LABELS[tone],

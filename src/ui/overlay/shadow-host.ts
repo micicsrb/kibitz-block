@@ -266,6 +266,12 @@ const OVERLAY_STYLES = `
   line-height: 1.1;
 }
 
+.kb-glyph-flip {
+  display: inline-block;
+  transform: translateY(0.14em) scaleY(-1);
+  line-height: 1;
+}
+
 .kb-guess-key {
   font-size: 10px;
   color: #94a3b8;
