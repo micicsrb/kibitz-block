@@ -315,8 +315,8 @@ export class GuessEvalPicker {
       return false;
     }
 
-    const pickerW = this.pickerEl.offsetWidth || 212;
-    const pickerH = this.pickerEl.offsetHeight || 74;
+    const pickerW = this.pickerEl.offsetWidth || 208;
+    const pickerH = this.pickerEl.offsetHeight || 84;
     const margin = 10;
     const bottomClearance = Math.min(68, Math.max(margin, hostH - pickerH - margin));
     const offset = 14;
@@ -347,8 +347,8 @@ export class GuessEvalPicker {
     const hostRect = this.container.getBoundingClientRect();
     const hostW = hostRect.width || 640;
     const hostH = hostRect.height || 360;
-    const pickerW = this.pickerEl.offsetWidth || 212;
-    const pickerH = this.pickerEl.offsetHeight || 74;
+    const pickerW = this.pickerEl.offsetWidth || 208;
+    const pickerH = this.pickerEl.offsetHeight || 84;
     const margin = 10;
     const bottomClearance = Math.min(68, Math.max(margin, hostH - pickerH - margin));
     const maxTop = Math.max(margin, hostH - pickerH - bottomClearance);

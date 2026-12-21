@@ -26,6 +26,9 @@ export type SolidColorVariant = "slate" | "black";
 /** Backdrop style options for Board Focus Mode surround panels. */
 export type BoardFocusStyle = "solid" | "frosted";
 
+/** Target scope lifted by the optional on-screen Eye Pill quick toggle. */
+export type QuickToggleScope = "all" | "custom" | "auto";
+
 /** Global extension activation behavior. */
 export type ActivationMode = "smart_auto" | "always_on" | "manual_only";
 
@@ -220,6 +223,10 @@ export interface UserSettings {
   boardFocusStyle: BoardFocusStyle;
   /** Board Focus Mode opaque hex matte color ("#rrggbb", default "#12151c"). */
   boardFocusColor: string;
+  /** Show optional on-screen Eye Pill quick toggle on the video player (default false). */
+  quickToggleEnabled: boolean;
+  /** Mask scope lifted by the on-screen Eye Pill ("all" | "custom" | "auto", default "all"). */
+  quickToggleScope: QuickToggleScope;
   /** Persistent per-channel allowlist/blocklist keyed by "<platform>:<canonicalChannelId>". */
   channelRules: Record<string, ChannelRule>;
 }

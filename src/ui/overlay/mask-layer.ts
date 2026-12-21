@@ -9,8 +9,10 @@ import { projectNormalizedRectToCss } from "../../core/geometry/content-rect.js"
 import { DEFAULT_SOLID_COLORS, resolveEffectiveFill } from "../../core/presets/schema.js";
 import { colorLuminanceDelta, computeRimFill } from "../../core/sampling/rim-fill.js";
 import type {
+  BoardFocusStyle,
   FrameBuffer,
   MaskDefinition,
+  NormalizedRect,
   PixelRect,
   RgbColor,
   RimFillResult,
@@ -20,6 +22,46 @@ import { copyPixelsIntoImageData } from "../../platforms/dom/canvas-backend.js";
 
 const PROXIMITY_RADIUS_PX = 28;
 const HOVER_EXIT_GRACE_PX = 4;
+const FLUSH_SEAM_TOLERANCE_NORM = 0.0035;
+const FLUSH_SEAM_MAX_OVERLAP_RATIO = 0.18;
+
+function isValidNormalizedRect(rect: NormalizedRect | null | undefined): rect is NormalizedRect {
+  return (
+    rect !== null &&
+    rect !== undefined &&
+    Number.isFinite(rect.x) &&
+    Number.isFinite(rect.y) &&
+    Number.isFinite(rect.w) &&
+    Number.isFinite(rect.h) &&
+    rect.w > 0 &&
+    rect.h > 0
+  );
+}
+
+/**
+ * Determine whether a mask lies outside the Board Focus cutout (allowing flush CV eval bars
+ * with a tiny anti-chroma-bleed seam sliver into the board edge to remain seamlessly subsumed).
+ */
+function isMaskSubsumedByBoardFocus(
+  maskRect: NormalizedRect,
+  boardRect: NormalizedRect,
+): boolean {
+  const x0 = Math.max(maskRect.x, boardRect.x);
+  const y0 = Math.max(maskRect.y, boardRect.y);
+  const x1 = Math.min(maskRect.x + maskRect.w, boardRect.x + boardRect.w);
+  const y1 = Math.min(maskRect.y + maskRect.h, boardRect.y + boardRect.h);
+  const ix = x1 - x0;
+  const iy = y1 - y0;
+  if (ix <= 0 || iy <= 0) {
+    return true;
+  }
+  const maskArea = Math.max(1e-9, maskRect.w * maskRect.h);
+  const overlapRatio = (ix * iy) / maskArea;
+  return (
+    (ix <= FLUSH_SEAM_TOLERANCE_NORM || iy <= FLUSH_SEAM_TOLERANCE_NORM) &&
+    overlapRatio <= FLUSH_SEAM_MAX_OVERLAP_RATIO
+  );
+}
 
 interface MaskNodeEntry {
   mask: MaskDefinition;
@@ -59,6 +101,11 @@ export class MaskLayer {
   private peeking: ReadonlySet<string> | "all" = new Set();
   private guessHighlightId: string | null = null;
   private popupHoverHighlightId: string | null = null;
+  private popupHoverGhostRect: NormalizedRect | null = null;
+  private ghostEl: HTMLDivElement | null = null;
+  private boardFocusActive = false;
+  private boardFocusRect: NormalizedRect | null = null;
+  private boardFocusStyle: BoardFocusStyle = "solid";
   private hoveredIds = new Set<string>();
   private proximityHost: HTMLElement | null = null;
   private proximityRafId: number | null = null;
@@ -247,6 +294,7 @@ export class MaskLayer {
 
     this.applyInteractivityAttributes();
     this.applyLayout();
+    this.applyBoardFocusSubsumedClasses();
     this.applyPeekClasses();
     this.applyGuessHighlightClass();
   }
@@ -302,16 +350,42 @@ export class MaskLayer {
     this.applyPeekClasses();
   }
 
+  setBoardFocusContext(
+    active: boolean,
+    boardRect: NormalizedRect | null,
+    style: BoardFocusStyle = "solid",
+  ): void {
+    const nextActive = Boolean(active) && isValidNormalizedRect(boardRect);
+    this.boardFocusActive = nextActive;
+    this.boardFocusRect = nextActive
+      ? { x: boardRect.x, y: boardRect.y, w: boardRect.w, h: boardRect.h }
+      : null;
+    this.boardFocusStyle = style === "frosted" ? "frosted" : "solid";
+    this.applyBoardFocusSubsumedClasses();
+  }
+
   setGuessHighlight(maskId: string | null): void {
     if (this.guessHighlightId === maskId) return;
     this.guessHighlightId = maskId;
     this.applyGuessHighlightClass();
   }
 
-  setPopupHoverHighlight(maskId: string | null): void {
-    if (this.popupHoverHighlightId === maskId) return;
+  setPopupHoverHighlight(maskId: string | null, ghostRect?: NormalizedRect | null): void {
+    const nextGhostRect =
+      maskId !== null && isValidNormalizedRect(ghostRect)
+        ? { x: ghostRect.x, y: ghostRect.y, w: ghostRect.w, h: ghostRect.h }
+        : null;
     this.popupHoverHighlightId = maskId;
+    this.popupHoverGhostRect = nextGhostRect;
     this.applyGuessHighlightClass();
+    this.applyGhostPreview();
+  }
+
+  clearGhost(): void {
+    this.popupHoverGhostRect = null;
+    if (this.ghostEl) {
+      this.ghostEl.style.display = "none";
+    }
   }
 
   invalidateFillCache(): void {
@@ -426,6 +500,10 @@ export class MaskLayer {
       window.cancelAnimationFrame(this.proximityRafId);
       this.proximityRafId = null;
     }
+    for (const timerId of this.closingTimers.values()) {
+      window.clearTimeout(timerId);
+    }
+    this.closingTimers.clear();
     this.hoveredIds.clear();
     for (const entry of this.entries.values()) {
       entry.el.remove();
@@ -435,6 +513,15 @@ export class MaskLayer {
       entry.el.remove();
     }
     this.closingEntries.clear();
+    if (this.ghostEl) {
+      this.ghostEl.remove();
+      this.ghostEl = null;
+    }
+    this.popupHoverHighlightId = null;
+    this.popupHoverGhostRect = null;
+    this.boardFocusActive = false;
+    this.boardFocusRect = null;
+    this.boardFocusStyle = "solid";
   }
 
   private applyInteractivityAttributes(): void {
@@ -452,6 +539,8 @@ export class MaskLayer {
         entry.el.style.display = "none";
         entry.cssRect = null;
       }
+      this.applyBoardFocusSubsumedClasses();
+      this.applyGhostPreview();
       return;
     }
 
@@ -465,6 +554,58 @@ export class MaskLayer {
       s.width = `${css.width}px`;
       s.height = `${css.height}px`;
     }
+
+    this.applyBoardFocusSubsumedClasses();
+    this.applyGhostPreview();
+  }
+
+  private applyBoardFocusSubsumedClasses(): void {
+    const active = this.boardFocusActive && this.boardFocusRect !== null;
+    const isSolid = this.boardFocusStyle === "solid";
+    const isFrosted = this.boardFocusStyle === "frosted";
+    for (const entry of this.entries.values()) {
+      const outsideBoard =
+        active &&
+        this.boardFocusRect !== null &&
+        isMaskSubsumedByBoardFocus(entry.mask.rect, this.boardFocusRect);
+      const solidSubsumed = outsideBoard && isSolid;
+      const frostedEval = outsideBoard && isFrosted && entry.mask.role === "eval";
+      entry.el.classList.toggle("kb-mask--focus-subsumed", solidSubsumed);
+      entry.el.classList.toggle("kb-mask--focus-frosted-eval", frostedEval);
+    }
+  }
+
+  private applyGhostPreview(): void {
+    const shouldShow =
+      this.popupHoverHighlightId !== null &&
+      !this.entries.has(this.popupHoverHighlightId) &&
+      this.popupHoverGhostRect !== null &&
+      this.contentRect !== null;
+
+    if (!shouldShow || !this.popupHoverGhostRect || !this.contentRect) {
+      if (this.ghostEl) {
+        this.ghostEl.style.display = "none";
+      }
+      return;
+    }
+
+    if (!this.ghostEl) {
+      const el = document.createElement("div");
+      el.className = "kb-mask-ghost";
+      el.setAttribute("aria-hidden", "true");
+      el.style.pointerEvents = "none";
+      el.style.display = "none";
+      this.container.appendChild(el);
+      this.ghostEl = el;
+    }
+
+    const css = projectNormalizedRectToCss(this.popupHoverGhostRect, this.contentRect);
+    const s = this.ghostEl.style;
+    s.display = "block";
+    s.left = `${css.x}px`;
+    s.top = `${css.y}px`;
+    s.width = `${css.width}px`;
+    s.height = `${css.height}px`;
   }
 
   private applyPeekClasses(): void {

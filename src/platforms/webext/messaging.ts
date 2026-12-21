@@ -82,8 +82,6 @@ export type PopupToContentMessage =
       role?: MaskRole;
       style?: MaskFillStyle;
       solidVariant?: SolidColorVariant;
-      replaceMaskId?: string;
-      replaceScope?: MaskScope;
     }
   | { type: "KB_CANCEL_SELECTION" }
   | {

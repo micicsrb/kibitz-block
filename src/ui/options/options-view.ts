@@ -1,14 +1,17 @@
 /**
  * KibitzBlock Options Page Controller:
- * - Full UserSettings editor (activation mode, default fill, safe peek hotkey recorder,
- *   peek/hover timings, Guess-the-Eval, Streamer Mode, YouTube progress-bar shield)
- * - Saved Channel Presets manager (list, Copy Share Code, Import Share Code, Delete)
+ * - Full UserSettings editor (activation mode, default fill, Board Focus background/color,
+ *   On-Screen Eye Toggle + scope, safe peek hotkey recorder, peek/hover timings,
+ *   Guess-the-Eval, Streamer Mode, YouTube progress-bar shield)
+ * - Saved Channel Presets manager with multi-layout summaries, Share Code import/export, and Delete
  * - Live storage.sync updates & centralized EXTERNAL_LINKS footer
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  */
 
 import { EXTERNAL_LINKS } from "../../config/links.js";
 import {
+  DEFAULT_BOARD_FOCUS_COLOR,
+  normalizeOpaqueHexColor,
   normalizeRecordedPeekKey,
   normalizeUserSettings,
   parseChannelRuleKey,
@@ -23,8 +26,10 @@ import {
 } from "../../core/presets/share-code.js";
 import type {
   ActivationMode,
+  BoardFocusStyle,
   ChannelPreset,
   PlatformId,
+  QuickToggleScope,
   UserSettings,
 } from "../../core/types.js";
 import { getExtApi } from "../../platforms/webext/api.js";
@@ -47,14 +52,18 @@ import {
   copyTextToClipboard,
   type DefaultFillChoice,
   fromDefaultFillChoice,
+  MATTE_DARK_SWATCHES,
   toDefaultFillChoice,
 } from "../shared/ui-helpers.js";
+
+const PARTIAL_HEX_RE = /^#?[0-9a-f]{0,6}$/i;
 
 function formatDurationSeconds(ms: number): string {
   return `${(ms / 1000).toFixed(ms % 1000 === 0 ? 1 : 2)} s`;
 }
 
-function summarizePresetMasks(preset: ChannelPreset): string {
+export function summarizePresetMeta(preset: ChannelPreset): string {
+  const layoutCount = preset.variants.length;
   let evalCount = 0;
   let otherCount = 0;
   for (const variant of preset.variants) {
@@ -63,6 +72,12 @@ function summarizePresetMasks(preset: ChannelPreset): string {
       else otherCount += 1;
     }
   }
+  const totalMasks = evalCount + otherCount;
+
+  if (layoutCount > 1) {
+    return `${layoutCount} layouts · ${totalMasks} ${totalMasks === 1 ? "mask" : "masks"}`;
+  }
+
   const parts: string[] = [];
   if (evalCount > 0) parts.push(`${evalCount} eval`);
   if (otherCount > 0) parts.push(`${otherCount} other`);
@@ -84,6 +99,27 @@ export async function initOptionsView(): Promise<void> {
   const fillRadios = Array.from(
     document.querySelectorAll<HTMLInputElement>('input[name="defaultFill"]'),
   );
+
+  // Board Focus & On-Screen Controls (optional in minimal test DOMs)
+  const focusStyleRadios = Array.from(
+    document.querySelectorAll<HTMLInputElement>('input[name="boardFocusStyle"]'),
+  );
+  const focusColorRow = document.getElementById("opt-focus-color-row");
+  const focusSwatchesEl = document.getElementById("opt-focus-swatches");
+  const focusHexFieldEl = document.getElementById("opt-focus-hex-field");
+  const focusColorDotEl = document.getElementById("opt-focus-color-dot");
+  const focusColorInput = document.getElementById(
+    "opt-focus-color-input",
+  ) as HTMLInputElement | null;
+  const focusColorStatusEl = document.getElementById("opt-focus-color-status");
+  const quickToggleInput = document.getElementById(
+    "opt-quick-toggle",
+  ) as HTMLInputElement | null;
+  const quickToggleScopeRow = document.getElementById("opt-quick-toggle-scope-row");
+  const quickToggleScopeRadios = Array.from(
+    document.querySelectorAll<HTMLInputElement>('input[name="quickToggleScope"]'),
+  );
+
   const peekKeyDisplay = document.getElementById("opt-peek-key-display");
   const peekRecordBtn = document.getElementById("opt-peek-record") as HTMLButtonElement | null;
   const peekResetBtn = document.getElementById("opt-peek-reset") as HTMLButtonElement | null;
@@ -165,7 +201,7 @@ export async function initOptionsView(): Promise<void> {
     return;
   }
 
-  // Populate version badge dynamically from manifest.json (fallback to markup "v1.0.0")
+  // Populate version badge dynamically from manifest.json (fallback to markup)
   if (versionBadgeEl) {
     try {
       const version = getExtApi().runtime.getManifest?.().version;
@@ -210,6 +246,24 @@ export async function initOptionsView(): Promise<void> {
       : "kb-inline-msg";
   };
 
+  const setFocusColorMessage = (text: string, tone: "ok" | "error" = "ok"): void => {
+    if (!focusColorStatusEl) return;
+    focusColorStatusEl.textContent = text;
+    focusColorStatusEl.className = text
+      ? `kb-inline-msg kb-inline-msg--${tone}`
+      : "kb-inline-msg";
+  };
+
+  const setFocusHexInvalid = (invalid: boolean): void => {
+    focusHexFieldEl?.classList.toggle("kb-hex-field--invalid", invalid);
+    if (!focusColorInput) return;
+    if (invalid) {
+      focusColorInput.setAttribute("aria-invalid", "true");
+    } else {
+      focusColorInput.removeAttribute("aria-invalid");
+    }
+  };
+
   const setImportMessage = (text: string, tone: "ok" | "warn" | "error" = "ok"): void => {
     importStatusEl.textContent = text;
     importStatusEl.className = text
@@ -234,6 +288,76 @@ export async function initOptionsView(): Promise<void> {
     importSubmitBtn.className = "kb-btn kb-btn--primary";
   };
 
+  // Build shared matte dark swatches for Board Focus Background
+  const focusSwatchButtons: Array<{ hex: string; button: HTMLButtonElement }> = [];
+  if (focusSwatchesEl) {
+    focusSwatchesEl.textContent = "";
+    for (const swatch of MATTE_DARK_SWATCHES) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "kb-swatch-btn";
+      btn.dataset.swatchHex = swatch.hex;
+      btn.setAttribute("data-swatch-hex", swatch.hex);
+      btn.setAttribute("aria-pressed", "false");
+      btn.setAttribute("aria-label", `${swatch.label} ${swatch.hex}`);
+      btn.title = `${swatch.label} (${swatch.hex})`;
+
+      const fill = document.createElement("span");
+      fill.className = "kb-swatch-fill";
+      fill.style.background = swatch.hex;
+      btn.appendChild(fill);
+
+      btn.addEventListener("click", () => {
+        if (btn.disabled) return;
+        setFocusHexInvalid(false);
+        setFocusColorMessage("");
+        void persistPatch({ boardFocusColor: swatch.hex });
+      });
+
+      focusSwatchesEl.appendChild(btn);
+      focusSwatchButtons.push({ hex: swatch.hex, button: btn });
+    }
+  }
+
+  const renderBoardFocusAndQuickToggle = (current: UserSettings): void => {
+    for (const r of focusStyleRadios) {
+      r.checked = r.value === current.boardFocusStyle;
+    }
+
+    const isSolid = current.boardFocusStyle === "solid";
+    const activeColor =
+      normalizeOpaqueHexColor(current.boardFocusColor) ?? DEFAULT_BOARD_FOCUS_COLOR;
+
+    focusColorRow?.classList.toggle("kb-field-row--disabled", !isSolid);
+    if (focusColorDotEl) {
+      focusColorDotEl.style.background = activeColor;
+    }
+    if (focusColorInput) {
+      focusColorInput.disabled = !isSolid;
+      focusColorInput.value = activeColor;
+      setFocusHexInvalid(false);
+    }
+    for (const entry of focusSwatchButtons) {
+      const isActive = entry.hex === activeColor;
+      entry.button.disabled = !isSolid;
+      entry.button.classList.toggle("kb-swatch-btn--active", isActive);
+      entry.button.setAttribute("aria-pressed", isActive ? "true" : "false");
+    }
+    if (!isSolid) {
+      setFocusColorMessage("");
+    }
+
+    if (quickToggleInput) {
+      quickToggleInput.checked = current.quickToggleEnabled;
+    }
+    const scopeEnabled = current.quickToggleEnabled;
+    quickToggleScopeRow?.classList.toggle("kb-field-row--disabled", !scopeEnabled);
+    for (const r of quickToggleScopeRadios) {
+      r.checked = r.value === current.quickToggleScope;
+      r.disabled = !scopeEnabled;
+    }
+  };
+
   const renderSettings = (current: UserSettings): void => {
     enabledInput.checked = current.enabled;
 
@@ -255,6 +379,8 @@ export async function initOptionsView(): Promise<void> {
     for (const r of fillRadios) {
       r.checked = r.value === fillChoice;
     }
+
+    renderBoardFocusAndQuickToggle(current);
 
     if (!recordingHotkey) {
       peekKeyDisplay.textContent = current.peekKey.toUpperCase();
@@ -408,7 +534,7 @@ export async function initOptionsView(): Promise<void> {
       const meta = document.createElement("div");
       meta.className = "kb-preset-meta";
       const updatedDate = new Date(preset.updatedAt).toLocaleDateString();
-      meta.textContent = `${summarizePresetMasks(preset)} · Updated ${updatedDate}`;
+      meta.textContent = `${summarizePresetMeta(preset)} · Updated ${updatedDate}`;
 
       info.append(top, meta);
 
@@ -462,6 +588,79 @@ export async function initOptionsView(): Promise<void> {
       presetsListEl.appendChild(li);
     }
   };
+
+  // Board Focus style & matte color bindings
+  for (const r of focusStyleRadios) {
+    r.addEventListener("change", () => {
+      if (!r.checked) return;
+      void persistPatch({ boardFocusStyle: r.value as BoardFocusStyle });
+    });
+  }
+
+  if (focusColorInput) {
+    let committedFocusHex = false;
+
+    const commitFocusHex = (): void => {
+      if (committedFocusHex || focusColorInput.disabled) return;
+      const normalized = normalizeOpaqueHexColor(focusColorInput.value);
+      if (!normalized) {
+        setFocusHexInvalid(true);
+        setFocusColorMessage("Enter a valid 6-digit hex color such as #12151c.", "error");
+        return;
+      }
+      setFocusHexInvalid(false);
+      setFocusColorMessage("");
+      focusColorInput.value = normalized;
+      if (focusColorDotEl) {
+        focusColorDotEl.style.background = normalized;
+      }
+      if (normalized === settings.boardFocusColor) return;
+      committedFocusHex = true;
+      void persistPatch({ boardFocusColor: normalized });
+    };
+
+    focusColorInput.addEventListener("input", () => {
+      committedFocusHex = false;
+      const raw = focusColorInput.value.trim();
+      const normalized = normalizeOpaqueHexColor(raw);
+      if (normalized) {
+        if (focusColorDotEl) {
+          focusColorDotEl.style.background = normalized;
+        }
+        setFocusHexInvalid(false);
+        setFocusColorMessage("");
+        return;
+      }
+      if (raw.length > 0 && !PARTIAL_HEX_RE.test(raw)) {
+        setFocusHexInvalid(true);
+      } else {
+        setFocusHexInvalid(false);
+      }
+    });
+
+    focusColorInput.addEventListener("keydown", (event: KeyboardEvent) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        commitFocusHex();
+      }
+    });
+
+    focusColorInput.addEventListener("blur", () => {
+      commitFocusHex();
+    });
+  }
+
+  // On-Screen Eye Toggle bindings
+  quickToggleInput?.addEventListener("change", () => {
+    void persistPatch({ quickToggleEnabled: quickToggleInput.checked });
+  });
+
+  for (const r of quickToggleScopeRadios) {
+    r.addEventListener("change", () => {
+      if (!r.checked || r.disabled) return;
+      void persistPatch({ quickToggleScope: r.value as QuickToggleScope });
+    });
+  }
 
   // Hotkey recorder
   const stopRecordingHotkey = (): void => {
@@ -519,9 +718,9 @@ export async function initOptionsView(): Promise<void> {
     }
     recordingHotkey = true;
     peekRecordBtn.textContent = "Cancel";
-    peekKeyDisplay.textContent = "…";
+    peekKeyDisplay.textContent = "...";
     peekKeyDisplay.classList.add("kb-kbd-lg--recording");
-    setHotkeyMessage("Press any single letter or symbol (Esc to cancel)…", "ok");
+    setHotkeyMessage("Press any single letter or symbol (Esc to cancel)...", "ok");
     window.addEventListener("keydown", handleRecordKeyDown, { capture: true });
   });
 
@@ -616,6 +815,7 @@ export async function initOptionsView(): Promise<void> {
       settings = await resetSettingsToDefaults();
       renderSettings(settings);
       setHotkeyMessage("");
+      setFocusColorMessage("");
       setMaintMessage("Settings and channel rules reset to defaults. Saved presets were kept.", "ok");
       flashSaved("Settings reset");
     },

@@ -182,8 +182,14 @@ describe("webext storage helpers", () => {
       streamerMode: true,
       activationMode: "manual_only",
       peekKey: "q",
+      quickToggleEnabled: true,
+      quickToggleScope: "custom",
       channelRules: { "youtube:@gothamchess": "block" },
     });
+    const savedBeforeReset = await loadSettings();
+    expect(savedBeforeReset.quickToggleEnabled).toBe(true);
+    expect(savedBeforeReset.quickToggleScope).toBe("custom");
+
     const saved = await saveChannelPreset(samplePreset());
     expect(saved).not.toBeNull();
 
@@ -191,6 +197,8 @@ describe("webext storage helpers", () => {
     expect(reset.streamerMode).toBe(false);
     expect(reset.activationMode).toBe("smart_auto");
     expect(reset.peekKey).toBe("e");
+    expect(reset.quickToggleEnabled).toBe(false);
+    expect(reset.quickToggleScope).toBe("all");
     expect(reset.channelRules).toEqual({});
 
     const presets = await listAllChannelPresets();

@@ -17,6 +17,7 @@ import type {
   MaskRole,
   NormalizedRect,
   PlatformId,
+  QuickToggleScope,
   SolidColorVariant,
   UserSettings,
 } from "../types.js";
@@ -50,6 +51,8 @@ export const DEFAULT_USER_SETTINGS: Readonly<UserSettings> = {
   boardFocusEnabled: false,
   boardFocusStyle: "solid",
   boardFocusColor: DEFAULT_BOARD_FOCUS_COLOR,
+  quickToggleEnabled: false,
+  quickToggleScope: "all",
   channelRules: {},
 };
 
@@ -60,6 +63,7 @@ const VALID_ROLES = new Set<MaskRole>(["eval", "lines", "custom"]);
 const VALID_STYLES = new Set<MaskFillStyle>(["sampled", "solid", "blur"]);
 const VALID_SOLID_VARIANTS = new Set<SolidColorVariant>(["slate", "black"]);
 const VALID_BOARD_FOCUS_STYLES = new Set<BoardFocusStyle>(["solid", "frosted"]);
+const VALID_QUICK_TOGGLE_SCOPES = new Set<QuickToggleScope>(["all", "custom", "auto"]);
 const VALID_ACTIVATION_MODES = new Set<ActivationMode>([
   "smart_auto",
   "always_on",
@@ -834,6 +838,12 @@ export function normalizeUserSettings(input: unknown): UserSettings {
   const boardFocusColor =
     normalizeOpaqueHexColor(input.boardFocusColor) ?? DEFAULT_USER_SETTINGS.boardFocusColor;
 
+  const quickToggleScope: QuickToggleScope =
+    typeof input.quickToggleScope === "string" &&
+    VALID_QUICK_TOGGLE_SCOPES.has(input.quickToggleScope as QuickToggleScope)
+      ? (input.quickToggleScope as QuickToggleScope)
+      : DEFAULT_USER_SETTINGS.quickToggleScope;
+
   return {
     schemaVersion: SCHEMA_VERSION,
     enabled: typeof input.enabled === "boolean" ? input.enabled : DEFAULT_USER_SETTINGS.enabled,
@@ -873,6 +883,11 @@ export function normalizeUserSettings(input: unknown): UserSettings {
         : DEFAULT_USER_SETTINGS.boardFocusEnabled,
     boardFocusStyle,
     boardFocusColor,
+    quickToggleEnabled:
+      typeof input.quickToggleEnabled === "boolean"
+        ? input.quickToggleEnabled
+        : DEFAULT_USER_SETTINGS.quickToggleEnabled,
+    quickToggleScope,
     channelRules: normalizeChannelRules(input.channelRules),
   };
 }

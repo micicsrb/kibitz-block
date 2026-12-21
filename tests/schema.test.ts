@@ -448,6 +448,26 @@ describe("presets schema v1", () => {
     expect(invalidFocus.boardFocusEnabled).toBe(false);
     expect(invalidFocus.boardFocusStyle).toBe("solid");
     expect(invalidFocus.boardFocusColor).toBe("#12151c");
+
+    // QuickTogglePill settings defaults, valid scopes, and invalid-value normalization
+    expect(defaults.quickToggleEnabled).toBe(false);
+    expect(defaults.quickToggleScope).toBe("all");
+
+    for (const scope of ["all", "custom", "auto"] as const) {
+      const validQuick = normalizeUserSettings({
+        quickToggleEnabled: true,
+        quickToggleScope: scope,
+      });
+      expect(validQuick.quickToggleEnabled).toBe(true);
+      expect(validQuick.quickToggleScope).toBe(scope);
+    }
+
+    const invalidQuick = normalizeUserSettings({
+      quickToggleEnabled: "true",
+      quickToggleScope: "manual",
+    });
+    expect(invalidQuick.quickToggleEnabled).toBe(false);
+    expect(invalidQuick.quickToggleScope).toBe("all");
   });
 
   it("validates customColor strictly on solid masks and enforces solidVariant compatibility", () => {

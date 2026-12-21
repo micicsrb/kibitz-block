@@ -83,6 +83,7 @@ import { FocusMaskLayer } from "../ui/overlay/focus-mask.js";
 import { GuessEvalPicker } from "../ui/overlay/guess-picker.js";
 import { MaskLayer } from "../ui/overlay/mask-layer.js";
 import { PeekController } from "../ui/overlay/peek-controller.js";
+import { QuickTogglePill } from "../ui/overlay/quick-toggle.js";
 import {
   type SelectionCommit,
   type SelectionSaveScope,
@@ -128,6 +129,7 @@ export class PlayerController {
   private videoObserver: VideoObserver;
   private focusMaskLayer: FocusMaskLayer;
   private maskLayer: MaskLayer;
+  private quickTogglePill: QuickTogglePill;
   private guessPicker: GuessEvalPicker;
   private selectionTool: SelectionTool;
   private peekController: PeekController;
@@ -149,6 +151,9 @@ export class PlayerController {
   private cachedChannelRois: CachedChannelRois | null = null;
   private bundledPreset: ChannelPreset | null = null;
   private tabOverride: "active" | "paused" | null = null;
+  private quickToggleRevealed = false;
+  private lastPeekedMaskIds: ReadonlySet<string> = new Set();
+  private quickTogglePointerHost: HTMLElement | null = null;
   private lastSelectionHudPrefs: SelectionHudPreferences | null = null;
   private activation: ActivationDecision;
   private storageNotice: string | null = null;
@@ -201,6 +206,12 @@ export class PlayerController {
       },
     });
 
+    this.quickTogglePill = new QuickTogglePill(this.host.quickToggleContainer, {
+      onToggle: () => {
+        this.handleQuickToggleClick();
+      },
+    });
+
     this.guessPicker = new GuessEvalPicker(this.host.guessContainer, {
       onPick: (maskId, guess) => {
         this.handleGuessPick(maskId, guess);
@@ -226,7 +237,9 @@ export class PlayerController {
       onCancel: () => {
         this.host.setSelectionActive(false);
         this.maskLayer.setSelectionModeActive(false);
-        this.focusMaskLayer.setSuppressed(false);
+        this.syncFocusSuppressed();
+        this.syncBoardFocusContextOnMaskLayer();
+        this.syncQuickTogglePill();
         this.cvSession.syncLoopState();
       },
     });
@@ -248,10 +261,12 @@ export class PlayerController {
         this.openGuessPickerForMask(maskId);
       },
       onPeekStateChange: (peeking) => {
-        this.maskLayer.setPeekingState(peeking);
+        this.lastPeekedMaskIds = new Set(peeking);
+        this.syncEffectiveMaskPeeking();
       },
       onFocusPeekChange: (peeking) => {
         this.focusMaskLayer.setPeeking(peeking);
+        this.syncBoardFocusContextOnMaskLayer();
       },
     });
 
@@ -327,9 +342,17 @@ export class PlayerController {
         if (JSON.stringify(nextSettings) !== JSON.stringify(this.settings)) {
           const prevAuto = this.isAutoDetectEffective();
           const prevAutoSetting = this.settings.autoDetectEnabled;
+          const prevQuickEnabled = this.settings.quickToggleEnabled;
+          const prevQuickScope = this.settings.quickToggleScope;
           this.settings = nextSettings;
           if (!prevAutoSetting && this.settings.autoDetectEnabled) {
             this.masks.clearAutoSuppressionsAndMutes();
+          }
+          if (
+            prevQuickEnabled !== this.settings.quickToggleEnabled ||
+            prevQuickScope !== this.settings.quickToggleScope
+          ) {
+            this.quickToggleRevealed = false;
           }
           this.applySettingsChange(prevAuto);
         }
@@ -361,6 +384,8 @@ export class PlayerController {
   dispose(): void {
     this.clearAllTimers();
     this.suspendActiveOverlay();
+    this.attachQuickTogglePointerHost(null);
+    this.quickTogglePill.dispose();
     this.focusMaskLayer.dispose();
     this.peekController.dispose();
     document.removeEventListener("visibilitychange", this.handleVisibilityChange);
@@ -395,6 +420,14 @@ export class PlayerController {
 
   getFocusMaskLayer(): FocusMaskLayer {
     return this.focusMaskLayer;
+  }
+
+  getQuickTogglePill(): QuickTogglePill {
+    return this.quickTogglePill;
+  }
+
+  isQuickToggleRevealed(): boolean {
+    return this.quickToggleRevealed;
   }
 
   getStatus(): PageStatus {
@@ -456,9 +489,10 @@ export class PlayerController {
   }
 
   async handleBoardPickCommit(rect: NormalizedRect, scope: SelectionSaveScope): Promise<void> {
+    this.selectionTool.stop();
     this.host.setSelectionActive(false);
     this.maskLayer.setSelectionModeActive(false);
-    this.focusMaskLayer.setSuppressed(false);
+    this.syncFocusSuppressed();
 
     if (!this.adapter.isEmbed && scope === "channel" && this.currentChannel) {
       this.masks.setSessionManualBoardRect(null);
@@ -491,42 +525,13 @@ export class PlayerController {
   }
 
   async handleSelectionCommit(commit: SelectionCommit): Promise<void> {
+    this.selectionTool.stop();
     this.host.setSelectionActive(false);
     this.maskLayer.setSelectionModeActive(false);
-    this.focusMaskLayer.setSuppressed(false);
-
-    // In-place Redraw strictly for existing manual masks; safely ignore non-manual/auto IDs.
-    if (commit.replaceMaskId !== undefined) {
-      if (
-        (commit.replaceScope !== "channel" && commit.replaceScope !== "session") ||
-        commit.replaceMaskId.startsWith("auto:")
-      ) {
-        this.cvSession.syncLoopState();
-        return;
-      }
-      const existingManual = this.masks.findManualMask(commit.replaceMaskId, commit.replaceScope);
-      if (!existingManual) {
-        this.cvSession.syncLoopState();
-        return;
-      }
-
-      const probe = this.probeManualMaskVerification(commit.role, commit.rect);
-      const updated = await this.handleUpdateMask(commit.replaceMaskId, commit.replaceScope, {
-        role: commit.role,
-        style: commit.style,
-        solidVariant: commit.solidVariant,
-        rect: commit.rect,
-        verificationMode: probe.verificationMode,
-        boardSide: probe.boardSide ?? null,
-      });
-      if (!updated) {
-        this.cvSession.syncLoopState();
-      }
-      return;
-    }
+    this.syncFocusSuppressed();
 
     // Remember last-used + Add Mask HUD preferences strictly in memory for this tab session
-    // (zero storage writes; never clobbered by Redraw).
+    // (zero storage writes).
     const degraded = this.frameSampler.isDegraded();
     const prevPrefs = this.lastSelectionHudPrefs;
     const rememberedStyle: MaskFillStyle =
@@ -556,6 +561,8 @@ export class PlayerController {
       boardSide: probe.boardSide,
     });
     if (!newMask) {
+      this.syncBoardFocusContextOnMaskLayer();
+      this.syncQuickTogglePill();
       this.cvSession.syncLoopState();
       return;
     }
@@ -575,6 +582,8 @@ export class PlayerController {
         if (!this.settings.streamerMode && this.host.isMounted() && !this.inPip) {
           this.toast.show(this.host.hostElement, built.error);
         }
+        this.syncBoardFocusContextOnMaskLayer();
+        this.syncQuickTogglePill();
         this.cvSession.syncLoopState();
         return;
       }
@@ -651,44 +660,24 @@ export class PlayerController {
         // Popup persists once via saveSettings(); apply in-memory here to avoid double storage.sync writes.
         const prevAutoEffective = this.isAutoDetectEffective();
         const prevAutoSetting = this.settings.autoDetectEnabled;
+        const prevQuickEnabled = this.settings.quickToggleEnabled;
+        const prevQuickScope = this.settings.quickToggleScope;
         this.settings = normalizeUserSettings({ ...this.settings, ...message.patch });
         if (!prevAutoSetting && this.settings.autoDetectEnabled) {
           // Re-enabling Auto-Detect clears per-video dismissed/muted auto masks so detection starts fresh.
           this.masks.clearAutoSuppressionsAndMutes();
+        }
+        if (
+          prevQuickEnabled !== this.settings.quickToggleEnabled ||
+          prevQuickScope !== this.settings.quickToggleScope
+        ) {
+          this.quickToggleRevealed = false;
         }
         this.applySettingsChange(prevAutoEffective);
         return { ok: true, status: this.buildStatus() };
       }
 
       case "KB_START_SELECTION": {
-        if (
-          message.replaceScope === "auto" ||
-          (typeof message.replaceMaskId === "string" &&
-            (message.replaceMaskId.startsWith("auto:") ||
-              this.masks.hasAutoMaskId(message.replaceMaskId)))
-        ) {
-          return { ok: false, error: "Auto-detected masks cannot be redrawn." };
-        }
-
-        let replaceMaskId: string | undefined;
-        let replaceScope: "channel" | "session" | undefined;
-        let redrawTargetMask: MaskDefinition | null = null;
-        if (message.replaceMaskId !== undefined) {
-          if (message.replaceScope !== "channel" && message.replaceScope !== "session") {
-            return { ok: false, error: "Only manual masks can be redrawn." };
-          }
-          const existingManual = this.masks.findManualMask(
-            message.replaceMaskId,
-            message.replaceScope,
-          );
-          if (!existingManual) {
-            return { ok: false, error: "Only existing manual masks can be redrawn." };
-          }
-          replaceMaskId = existingManual.mask.id;
-          replaceScope = existingManual.scope;
-          redrawTargetMask = existingManual.mask;
-        }
-
         const status = this.buildStatus();
         if (
           status.state === "excluded_shorts" ||
@@ -716,22 +705,18 @@ export class PlayerController {
         this.host.setSelectionActive(true);
         this.maskLayer.setSelectionModeActive(true);
         this.focusMaskLayer.setSuppressed(true);
+        this.syncBoardFocusContextOnMaskLayer();
 
         const canvasDegraded = this.frameSampler.isDegraded();
         const remembered = this.lastSelectionHudPrefs;
 
-        const role = redrawTargetMask
-          ? redrawTargetMask.role
-          : (remembered?.role ?? message.role ?? "eval");
-        const requestedStyle = redrawTargetMask
-          ? redrawTargetMask.style
-          : (remembered?.style ?? message.style ?? this.settings.defaultMaskStyle);
-        const solidVariant = redrawTargetMask
-          ? (redrawTargetMask.solidVariant ?? this.settings.defaultSolidVariant)
-          : remembered !== null
+        const role = remembered?.role ?? message.role ?? "eval";
+        const requestedStyle = remembered?.style ?? message.style ?? this.settings.defaultMaskStyle;
+        const solidVariant =
+          remembered !== null
             ? (remembered.solidVariant ?? this.settings.defaultSolidVariant)
             : (message.solidVariant ?? this.settings.defaultSolidVariant);
-        const preferredScope = redrawTargetMask ? undefined : remembered?.scope;
+        const preferredScope = remembered?.scope;
         const autoCropDrag = canvasDegraded ? false : (remembered?.autoCropDrag ?? false);
 
         this.selectionTool.start({
@@ -743,9 +728,8 @@ export class PlayerController {
           scope: preferredScope,
           forceVideoScope: Boolean(this.adapter.isEmbed),
           autoCropDrag,
-          replaceMaskId,
-          replaceScope,
         });
+        this.syncQuickTogglePill();
         return { ok: true };
       }
 
@@ -816,6 +800,7 @@ export class PlayerController {
         this.host.setSelectionActive(true);
         this.maskLayer.setSelectionModeActive(true);
         this.focusMaskLayer.setSuppressed(true);
+        this.syncBoardFocusContextOnMaskLayer();
 
         this.selectionTool.start({
           mode: "board",
@@ -824,6 +809,7 @@ export class PlayerController {
           scope: message.scope,
           forceVideoScope: Boolean(this.adapter.isEmbed),
         });
+        this.syncQuickTogglePill();
         return { ok: true };
       }
 
@@ -853,8 +839,17 @@ export class PlayerController {
     }
   }
 
+  private resolveMaskRectById(maskId: string): NormalizedRect | null {
+    const manual = this.masks.findManualMask(maskId);
+    if (manual) return manual.mask.rect;
+    const auto = this.masks.getAutoMasks().find((m) => m.id === maskId);
+    if (auto) return auto.rect;
+    return null;
+  }
+
   private setPopupHoverHighlight(maskId: string | null): void {
-    this.maskLayer.setPopupHoverHighlight(maskId);
+    const ghostRect = maskId !== null ? this.resolveMaskRectById(maskId) : null;
+    this.maskLayer.setPopupHoverHighlight(maskId, ghostRect);
     if (this.clearPopupHighlightCleanup) {
       this.clearPopupHighlightCleanup();
       this.clearPopupHighlightCleanup = null;
@@ -870,6 +865,117 @@ export class PlayerController {
         window.removeEventListener("pointerdown", clear, { capture: true });
       };
     }
+  }
+
+  private handleQuickTogglePointerMove = (): void => {
+    this.quickTogglePill.notifyPointerActivity();
+  };
+
+  private attachQuickTogglePointerHost(host: HTMLElement | null): void {
+    if (this.quickTogglePointerHost === host) return;
+    if (this.quickTogglePointerHost) {
+      this.quickTogglePointerHost.removeEventListener(
+        "pointermove",
+        this.handleQuickTogglePointerMove,
+      );
+    }
+    this.quickTogglePointerHost = host;
+    if (this.quickTogglePointerHost) {
+      this.quickTogglePointerHost.addEventListener(
+        "pointermove",
+        this.handleQuickTogglePointerMove,
+        { passive: true },
+      );
+    }
+  }
+
+  private handleQuickToggleClick(): void {
+    if (!this.activation.active || this.settings.streamerMode || this.selectionTool.isActive()) {
+      return;
+    }
+    this.quickToggleRevealed = !this.quickToggleRevealed;
+    if (this.quickToggleRevealed) {
+      this.guessPicker.close();
+    }
+    this.syncEffectiveMaskPeeking();
+    this.syncFocusSuppressed();
+    this.syncBoardFocusContextOnMaskLayer();
+    this.syncQuickTogglePill();
+  }
+
+  private getQuickToggleTargetIds(): string[] {
+    const rendered = this.getRenderedMasks();
+    const scope = this.settings.quickToggleScope;
+    if (scope === "all") {
+      return rendered.map((m) => m.id);
+    }
+    if (scope === "auto") {
+      return rendered.filter((m) => m.id.startsWith("auto:")).map((m) => m.id);
+    }
+    return rendered.filter((m) => !m.id.startsWith("auto:")).map((m) => m.id);
+  }
+
+  private syncEffectiveMaskPeeking(): void {
+    const effective = new Set<string>(this.lastPeekedMaskIds);
+    if (this.quickToggleRevealed) {
+      for (const id of this.getQuickToggleTargetIds()) {
+        effective.add(id);
+      }
+    }
+    this.maskLayer.setPeekingState(effective);
+  }
+
+  private syncFocusSuppressed(): void {
+    const suppressed =
+      this.selectionTool.isActive() ||
+      (this.quickToggleRevealed && this.settings.quickToggleScope === "all");
+    this.focusMaskLayer.setSuppressed(suppressed);
+  }
+
+  private syncBoardFocusContextOnMaskLayer(): void {
+    const visible = this.focusMaskLayer.isVisible();
+    this.maskLayer.setBoardFocusContext(
+      visible,
+      visible ? this.resolveEffectiveBoardRect() : null,
+      this.settings.boardFocusStyle,
+    );
+  }
+
+  private syncQuickTogglePill(): void {
+    const rendered = this.getRenderedMasks();
+    const scope = this.settings.quickToggleScope;
+    const targetCount =
+      scope === "all"
+        ? rendered.length + (this.focusMaskLayer.isActive() ? 1 : 0)
+        : scope === "auto"
+          ? rendered.filter((m) => m.id.startsWith("auto:")).length
+          : rendered.filter((m) => !m.id.startsWith("auto:")).length;
+
+    const activeMaskCssRects: PixelRect[] = [];
+    for (const candidate of this.maskLayer.getMaskCandidates()) {
+      if (candidate.cssRect) {
+        activeMaskCssRects.push(candidate.cssRect);
+      }
+    }
+
+    const visible =
+      this.settings.quickToggleEnabled &&
+      !this.settings.streamerMode &&
+      !this.selectionTool.isActive() &&
+      this.activation.active &&
+      !this.isExcluded &&
+      !this.inPip &&
+      this.currentVideoId !== null &&
+      targetCount > 0;
+
+    this.quickTogglePill.update({
+      enabled: this.settings.quickToggleEnabled,
+      scope,
+      revealed: this.quickToggleRevealed,
+      visible,
+      contentRect: this.videoObserver.getContentRect(),
+      activeMaskCssRects,
+    });
   }
 
   private handleVisibilityChange = (): void => {
@@ -973,6 +1079,7 @@ export class PlayerController {
     this.maskLayer.setSettings(this.settings);
 
     if (this.settings.streamerMode) {
+      this.quickToggleRevealed = false;
       this.guessPicker.close();
       this.guessPicker.clearGradeOutline();
       this.peekController.reset();
@@ -1005,6 +1112,7 @@ export class PlayerController {
 
     const triggerCvWake = !wasAutoDetectEffective && allowCv;
     this.recomputeActivation(true, triggerCvWake ? "wake" : "auto");
+    this.syncEffectiveMaskPeeking();
     this.syncFocusMaskLayer();
   }
 
@@ -1120,8 +1228,11 @@ export class PlayerController {
     this.host.setElevated(false);
     this.setPopupHoverHighlight(null);
     this.maskLayer.setSelectionModeActive(false);
+    this.quickToggleRevealed = false;
+    this.quickTogglePill.hide();
     this.focusMaskLayer.setSuppressed(false);
     this.focusMaskLayer.setPeeking(false);
+    this.syncBoardFocusContextOnMaskLayer();
     this.peekController.reset();
     this.toast.hide();
     this.host.setVisible(false);
@@ -1138,9 +1249,13 @@ export class PlayerController {
     this.host.setElevated(false);
     this.setPopupHoverHighlight(null);
     this.maskLayer.setSelectionModeActive(false);
+    this.quickToggleRevealed = false;
+    this.quickTogglePill.hide();
+    this.attachQuickTogglePointerHost(null);
     this.focusMaskLayer.setSuppressed(false);
     this.focusMaskLayer.setPeeking(false);
     this.focusMaskLayer.clear();
+    this.maskLayer.setBoardFocusContext(false, null);
     this.peekController.reset();
     this.toast.hide();
     this.masks.clearAutoMasks();
@@ -1157,6 +1272,8 @@ export class PlayerController {
     this.cvSession.stopTimers();
     this.lastSampledRectSize = null;
     this.maskLayer.attachProximityHost(null);
+    this.attachQuickTogglePointerHost(null);
+    this.quickTogglePill.hide();
     if (!this.host.isMounted()) {
       this.host.unmount();
     }
@@ -1249,9 +1366,12 @@ export class PlayerController {
     this.host.setElevated(false);
     this.setPopupHoverHighlight(null);
     this.maskLayer.setSelectionModeActive(false);
+    this.quickToggleRevealed = false;
+    this.quickTogglePill.hide();
     this.focusMaskLayer.setSuppressed(false);
     this.focusMaskLayer.setPeeking(false);
     this.focusMaskLayer.clear();
+    this.maskLayer.setBoardFocusContext(false, null);
     this.peekController.reset();
     this.toast.hide();
 
@@ -1408,6 +1528,7 @@ export class PlayerController {
     this.host.mount(container);
     this.host.setVisible(this.activation.active && !this.inPip);
     this.maskLayer.attachProximityHost(container);
+    this.attachQuickTogglePointerHost(container);
 
     if (this.videoObserver.getVideo() !== video) {
       this.suppressAttachReadyCv = true;
@@ -1473,6 +1594,7 @@ export class PlayerController {
       !this.isExcluded &&
       !this.inPip &&
       this.currentVideoId !== null;
+    const effectiveBoardRect = effectiveEnabled ? this.resolveEffectiveBoardRect() : null;
 
     this.focusMaskLayer.setConfig({
       enabled: effectiveEnabled,
@@ -1480,7 +1602,10 @@ export class PlayerController {
       color: this.settings.boardFocusColor,
     });
     this.focusMaskLayer.updateContentRect(this.videoObserver.getContentRect());
-    this.focusMaskLayer.setBoardRect(effectiveEnabled ? this.resolveEffectiveBoardRect() : null);
+    this.focusMaskLayer.setBoardRect(effectiveBoardRect);
+    this.syncFocusSuppressed();
+    this.syncBoardFocusContextOnMaskLayer();
+    this.syncQuickTogglePill();
   }
 
   private handleCvTickComplete(update: CvTickRenderUpdate): void {
@@ -1490,6 +1615,7 @@ export class PlayerController {
       this.lastRenderedMasksSignature = signature;
       this.maskLayer.setMasks(renderedMasks, { animateExit: true });
       this.maskLayer.updateContentRect(this.videoObserver.getContentRect());
+      this.syncEffectiveMaskPeeking();
 
       if (renderedMasks.length > 0 && !this.inPip) {
         this.maskLayer.refreshFills(
@@ -1521,6 +1647,7 @@ export class PlayerController {
     if (!this.activation.active) {
       this.lastRenderedMasksSignature = "";
       this.maskLayer.setMasks([], { animateExit: false });
+      this.syncQuickTogglePill();
       void notifyBackgroundBadge(0);
       return;
     }
@@ -1529,6 +1656,8 @@ export class PlayerController {
     this.lastRenderedMasksSignature = this.masks.computeMasksSignature(masks);
     this.maskLayer.setMasks(masks, { animateExit });
     this.maskLayer.updateContentRect(this.videoObserver.getContentRect());
+    this.syncEffectiveMaskPeeking();
+    this.syncBoardFocusContextOnMaskLayer();
 
     if (masks.length > 0 && !this.inPip) {
       if (masks.some((m) => m.style === "sampled")) {
@@ -1545,6 +1674,7 @@ export class PlayerController {
       this.guessPicker.close();
     }
 
+    this.syncQuickTogglePill();
     void notifyBackgroundBadge(masks.length);
   }
 
@@ -1562,7 +1692,9 @@ export class PlayerController {
       return;
     }
 
-    this.peekController.triggerClickPeek(mask.id);
+    this.peekController.triggerTimedPeek(mask.id, undefined, {
+      peekBoardFocus: this.focusMaskLayer.isActive(),
+    });
   }
 
   private handleMaskHoverChange(mask: MaskDefinition, hovering: boolean): void {
@@ -1620,6 +1752,8 @@ export class PlayerController {
   private handleGeometryChange(contentRect: PixelRect | null): void {
     this.maskLayer.updateContentRect(contentRect);
     this.focusMaskLayer.updateContentRect(contentRect);
+    this.syncBoardFocusContextOnMaskLayer();
+    this.syncQuickTogglePill();
 
     if (!contentRect || !this.activation.active || this.getRenderedMasks().length === 0) {
       return;
@@ -1698,8 +1832,10 @@ export class PlayerController {
       this.host.setElevated(false);
       this.setPopupHoverHighlight(null);
       this.maskLayer.setSelectionModeActive(false);
+      this.quickTogglePill.hide();
       this.focusMaskLayer.setSuppressed(false);
       this.focusMaskLayer.setPeeking(false);
+      this.syncBoardFocusContextOnMaskLayer();
       this.peekController.reset();
       this.toast.hide();
       this.host.setVisible(false);
@@ -1737,7 +1873,7 @@ export class PlayerController {
   }
 
   /**
-   * Test a manually drawn or redrawn eval mask once on the current frame:
+   * Test a manually drawn eval mask once on the current frame:
    * - Verifies cleanly -> default to "verified" (camera-cut fade-out automatically).
    * - Does not verify (unusual theme, horizontal bar, or degraded canvas) -> save as "static".
    * Non-eval masks ("lines", "custom") always save as "static".

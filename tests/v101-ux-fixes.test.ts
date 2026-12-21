@@ -56,7 +56,7 @@ describe("v1.0.1 UX & logic fixes", () => {
   });
 
   describe("1. Popup AUTO mask rows & degraded readback controls", () => {
-    it("omits Redraw button on AUTO mask rows while keeping Eye toggle and manual Redraw/Delete", async () => {
+    it("omits Redraw on all rows while keeping Eye toggle on AUTO and Eye + Delete on manual rows", async () => {
       activeDom = installMockDom({ withPopupIds: true });
       const syncStore = new Map<string, unknown>([
         [SETTINGS_STORAGE_KEY, { ...DEFAULT_USER_SETTINGS }],
@@ -98,20 +98,21 @@ describe("v1.0.1 UX & logic fixes", () => {
 
       // Row 0: AUTO mask -> has Eye toggle, NO Redraw, NO Delete.
       const autoRow = listEl.children[0]!;
-      expect(autoRow.querySelector(".kb-mask-badge--auto")).not.toBeNull();
-      expect(autoRow.querySelector(".kb-mask-action--eye")).not.toBeNull();
+      expect(autoRow.querySelector(".kb-auto-pill")).not.toBeNull();
+      expect(autoRow.querySelector(".kb-row-btn--eye")).not.toBeNull();
       expect(autoRow.querySelector(".kb-mask-action--redraw")).toBeNull();
-      expect(autoRow.querySelector(".kb-mask-action--del")).toBeNull();
+      expect(autoRow.querySelector(".kb-row-btn--del")).toBeNull();
 
-      // Row 1 & Row 2: Manual masks -> keep Eye, Redraw, and Delete.
+      // Row 1 & Row 2: Manual masks -> keep Eye and Delete, NO Redraw (removed in v1.1.0).
       const channelRow = listEl.children[1]!;
-      expect(channelRow.querySelector(".kb-mask-action--eye")).not.toBeNull();
-      expect(channelRow.querySelector(".kb-mask-action--redraw")).not.toBeNull();
-      expect(channelRow.querySelector(".kb-mask-action--del")).not.toBeNull();
+      expect(channelRow.querySelector(".kb-row-btn--eye")).not.toBeNull();
+      expect(channelRow.querySelector(".kb-mask-action--redraw")).toBeNull();
+      expect(channelRow.querySelector(".kb-row-btn--del")).not.toBeNull();
 
       const sessionRow = listEl.children[2]!;
-      expect(sessionRow.querySelector(".kb-mask-action--redraw")).not.toBeNull();
-      expect(sessionRow.querySelector(".kb-mask-action--del")).not.toBeNull();
+      expect(sessionRow.querySelector(".kb-row-btn--eye")).not.toBeNull();
+      expect(sessionRow.querySelector(".kb-mask-action--redraw")).toBeNull();
+      expect(sessionRow.querySelector(".kb-row-btn--del")).not.toBeNull();
     });
 
     it.each<CanvasProbeStatus>(["tainted", "randomized"])(
@@ -170,9 +171,9 @@ describe("v1.0.1 UX & logic fixes", () => {
         const guessCheckbox = activeDom.elementsById.get("kb-toggle-guess")!;
         const guessRow = activeDom.elementsById.get("kb-guess-row")!;
         const streamerCheckbox = activeDom.elementsById.get("kb-toggle-streamer")!;
-        const ytProgressCheckbox = activeDom.elementsById.get("kb-toggle-yt-progress")!;
-        const newMaskBtn = activeDom.elementsById.get("kb-new-mask")!;
-        const copyShareBtn = activeDom.elementsById.get("kb-copy-share")!;
+        const ytProgressCheckbox = activeDom.elementsById.get("kb-toggle-progress")!;
+        const newMaskBtn = activeDom.elementsById.get("kb-add-mask")!;
+        const copyShareBtn = activeDom.elementsById.get("kb-copy-code")!;
         const clearMasksBtn = activeDom.elementsById.get("kb-clear-masks")!;
         const listEl = activeDom.elementsById.get("kb-mask-list")!;
 
@@ -191,21 +192,25 @@ describe("v1.0.1 UX & logic fixes", () => {
         expect(autoRow.title).not.toContain("\u2014");
         expect(guessRow.title).not.toContain("\u2014");
 
-        // Each mask row disables Match while allowing Slate, Black, and Blur (for Other role).
-        const evalStyleSelect = listEl.children[0]!.querySelector(".kb-mask-select--style")!;
-        const evalOptions = evalStyleSelect.children;
-        expect(evalOptions.find((o) => o.value === "auto")?.disabled).toBe(true);
-        expect(evalOptions.find((o) => o.value === "slate")?.disabled).toBe(false);
-        expect(evalOptions.find((o) => o.value === "black")?.disabled).toBe(false);
-        expect(evalOptions.find((o) => o.value === "blur")?.disabled).toBe(true);
+        // Each mask row disables Match while allowing Solid (Slate/Black/swatches) and Blur (for Other role).
+        const evalStyleTrigger = listEl.children[0]!.querySelector(".kb-style-trigger")!;
         // Stored "sampled" displays as Slate fallback while degraded without overwriting storage.
-        expect(evalStyleSelect.value).toBe("slate");
+        expect(evalStyleTrigger.getAttribute("aria-label")).toContain("Slate");
+        evalStyleTrigger.dispatch("click");
+        const evalDrawer = listEl.children[0]!.querySelector(".kb-style-drawer")!;
+        const evalModeBtns = evalDrawer.querySelectorAll(".kb-drawer-mode-btn");
+        expect(evalModeBtns.find((b) => b.textContent === "Match")?.disabled).toBe(true);
+        expect(evalModeBtns.find((b) => b.textContent === "Solid")?.disabled).toBe(false);
+        expect(evalModeBtns.find((b) => b.textContent === "Solid")?.getAttribute("aria-pressed")).toBe("true");
+        expect(evalModeBtns.find((b) => b.textContent === "Blur")?.disabled).toBe(true);
 
-        const otherStyleSelect = listEl.children[1]!.querySelector(".kb-mask-select--style")!;
-        expect(otherStyleSelect.children.find((o) => o.value === "auto")?.disabled).toBe(true);
-        expect(otherStyleSelect.children.find((o) => o.value === "slate")?.disabled).toBe(false);
-        expect(otherStyleSelect.children.find((o) => o.value === "black")?.disabled).toBe(false);
-        expect(otherStyleSelect.children.find((o) => o.value === "blur")?.disabled).toBe(false);
+        const otherStyleTrigger = listEl.children[1]!.querySelector(".kb-style-trigger")!;
+        otherStyleTrigger.dispatch("click");
+        const otherDrawer = listEl.children[1]!.querySelector(".kb-style-drawer")!;
+        const otherModeBtns = otherDrawer.querySelectorAll(".kb-drawer-mode-btn");
+        expect(otherModeBtns.find((b) => b.textContent === "Match")?.disabled).toBe(true);
+        expect(otherModeBtns.find((b) => b.textContent === "Solid")?.disabled).toBe(false);
+        expect(otherModeBtns.find((b) => b.textContent === "Blur")?.disabled).toBe(false);
 
         // Manual masking controls remain fully enabled.
         expect(newMaskBtn.disabled).toBe(false);
@@ -213,7 +218,7 @@ describe("v1.0.1 UX & logic fixes", () => {
         expect(clearMasksBtn.disabled).toBe(false);
         expect(streamerCheckbox.disabled).toBe(false);
         expect(ytProgressCheckbox.disabled).toBe(false);
-        for (const id of ["kb-rule-auto", "kb-rule-allow", "kb-rule-block"]) {
+        for (const id of ["kb-rule-default", "kb-rule-allow", "kb-rule-block"]) {
           expect(activeDom.elementsById.get(id)!.disabled).toBe(false);
         }
 
@@ -238,9 +243,15 @@ describe("v1.0.1 UX & logic fixes", () => {
         expect(autoCheckbox.checked).toBe(true);
         expect(guessCheckbox.disabled).toBe(false);
         expect(guessCheckbox.checked).toBe(true);
-        const restoredEvalStyle = listEl.children[0]!.querySelector(".kb-mask-select--style")!;
-        expect(restoredEvalStyle.children.find((o) => o.value === "auto")?.disabled).toBe(false);
-        expect(restoredEvalStyle.value).toBe("auto");
+        const restoredTrigger = listEl.children[0]!.querySelector(".kb-style-trigger")!;
+        expect(restoredTrigger.getAttribute("aria-label")).toContain("Match");
+        restoredTrigger.dispatch("click");
+        const restoredDrawer = listEl.children[0]!.querySelector(".kb-style-drawer")!;
+        const restoredMatchBtn = restoredDrawer
+          .querySelectorAll(".kb-drawer-mode-btn")
+          .find((b) => b.textContent === "Match")!;
+        expect(restoredMatchBtn.disabled).toBe(false);
+        expect(restoredMatchBtn.getAttribute("aria-pressed")).toBe("true");
       },
     );
   });
@@ -455,7 +466,7 @@ describe("v1.0.1 UX & logic fixes", () => {
       return { controller, container, video, syncStore, localStore, syncSetSpy, localSetSpy };
     }
 
-    it("rejects redraw requests targeting AUTO masks without spawning duplicates and suppresses overlapping auto masks on new manual masks", async () => {
+    it("suppresses overlapping auto masks cleanly when adding a fresh manual mask without spawning duplicates", async () => {
       const { controller } = await createInitializedController({
         settingsOverrides: { autoDetectEnabled: true },
         localSeed: [["firstRunToastShown", true]],
@@ -470,31 +481,7 @@ describe("v1.0.1 UX & logic fixes", () => {
       };
       controller.getMaskState().setAutoMasks([autoEvalMask]);
 
-      // 1) Popup redraw message targeting AUTO mask is cleanly rejected.
-      const res = await controller.handlePopupMessage({
-        type: "KB_START_SELECTION",
-        role: "eval",
-        style: "sampled",
-        replaceMaskId: "auto:slot_1",
-        replaceScope: "auto",
-      });
-      expect(res.ok).toBe(false);
-      expect(controller.getSelectionTool().isActive()).toBe(false);
-      expect(controller.getMaskState().getSessionMasks()).toHaveLength(0);
-
-      // 2) Even a direct selection commit carrying an auto mask ID is ignored without creating duplicates.
-      await controller.handleSelectionCommit({
-        rect: { x: 0.14, y: 0.1, w: 0.025, h: 0.8 },
-        scope: "video",
-        role: "eval",
-        style: "solid",
-        solidVariant: "slate",
-        replaceMaskId: "auto:slot_1",
-        replaceScope: "channel",
-      });
-      expect(controller.getMaskState().getSessionMasks()).toHaveLength(0);
-
-      // 3) Adding a fresh manual mask via + Add Mask suppresses the overlapping AUTO mask cleanly.
+      // Adding a fresh manual mask via + Add Mask suppresses the overlapping AUTO mask cleanly.
       await controller.handleSelectionCommit({
         rect: { x: 0.14, y: 0.1, w: 0.025, h: 0.8 },
         scope: "video",
@@ -697,7 +684,7 @@ describe("v1.0.1 UX & logic fixes", () => {
       expect(controller.getRenderedMasks().map((m) => m.id)).toEqual(["auto:slot_1"]);
     });
 
-    it("remembers Selection HUD preferences in memory per tab without storage writes, preserves them across Redraw, and clamps when degraded", async () => {
+    it("remembers Selection HUD preferences in memory per tab without storage writes and clamps when degraded", async () => {
       const { controller, container, syncSetSpy, localSetSpy } = await createInitializedController({
         settingsOverrides: {
           autoDetectEnabled: true,
@@ -735,64 +722,11 @@ describe("v1.0.1 UX & logic fixes", () => {
           scope: "video",
           autoCropDrag: true,
           canvasDegraded: false,
-          replaceMaskId: undefined,
         }),
       );
       controller.getSelectionTool().stop();
 
-      // 3) Add a video Eval/Black mask to test Redraw isolation.
-      const existingEvalMask: MaskDefinition = {
-        id: "m_eval_target",
-        rect: { x: 0.14, y: 0.1, w: 0.025, h: 0.8 },
-        role: "eval",
-        style: "solid",
-        solidVariant: "black",
-      };
-      controller.getMaskState().addSessionMask(existingEvalMask);
-
-      const redrawStart = await controller.handlePopupMessage({
-        type: "KB_START_SELECTION",
-        replaceMaskId: "m_eval_target",
-        replaceScope: "session",
-      });
-      expect(redrawStart.ok).toBe(true);
-      // Redraw pre-populates the target mask's own role/fill/scope while keeping autoCropDrag.
-      expect(startSpy).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          role: "eval",
-          style: "solid",
-          solidVariant: "black",
-          autoCropDrag: true,
-          replaceMaskId: "m_eval_target",
-          replaceScope: "session",
-        }),
-      );
-
-      // Committing the Redraw with Slate and autoCropDrag=false MUST NOT clobber + Add Mask defaults.
-      await controller.handleSelectionCommit({
-        rect: { x: 0.15, y: 0.1, w: 0.024, h: 0.8 },
-        scope: "video",
-        role: "eval",
-        style: "solid",
-        solidVariant: "slate",
-        autoCropDrag: false,
-        replaceMaskId: "m_eval_target",
-        replaceScope: "session",
-      });
-
-      await controller.handlePopupMessage({ type: "KB_START_SELECTION" });
-      expect(startSpy).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          role: "lines",
-          style: "blur",
-          scope: "video",
-          autoCropDrag: true,
-          replaceMaskId: undefined,
-        }),
-      );
-      controller.getSelectionTool().stop();
-
-      // 4) Remember Eval + Match + Auto-crop ON, then simulate degraded readback -> HUD clamps to Slate + autoCropDrag=false.
+      // 3) Remember Eval + Match + Auto-crop ON, then simulate degraded readback -> HUD clamps to Solid + autoCropDrag=false.
       await controller.handleSelectionCommit({
         rect: { x: 0.2, y: 0.1, w: 0.025, h: 0.8 },
         scope: "video",
@@ -813,17 +747,17 @@ describe("v1.0.1 UX & logic fixes", () => {
         }),
       );
 
-      // Verify SelectionTool's live Shadow DOM HUD actually clamped Match -> Slate and disabled Auto-crop.
+      // Verify SelectionTool's live Shadow DOM HUD actually clamped Match -> Solid and disabled Auto-crop.
       const shadowRoot = findShadowOverlayRoot(container)!;
       expect(shadowRoot).not.toBeNull();
       const autoCropBtn = shadowRoot.querySelector(".kb-hud-toggle-btn")!;
       const segButtons = shadowRoot.querySelectorAll(".kb-hud-seg-btn");
       const matchBtn = segButtons.find((b) => b.textContent === "Match")!;
-      const slateBtn = segButtons.find((b) => b.textContent === "Slate")!;
+      const solidBtn = segButtons.find((b) => b.textContent === "Solid")!;
 
       expect(matchBtn.disabled).toBe(true);
       expect(matchBtn.getAttribute("aria-pressed")).toBe("false");
-      expect(slateBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(solidBtn.getAttribute("aria-pressed")).toBe("true");
       expect(autoCropBtn.disabled).toBe(true);
       expect(autoCropBtn.getAttribute("aria-pressed")).toBe("false");
 

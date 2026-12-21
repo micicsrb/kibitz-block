@@ -766,7 +766,7 @@ describe("v1.1.0 Stage 1: Core Refactor & Detection Reliability", () => {
     expect(listEl.children).toHaveLength(2);
 
     // 7a. Test Hide (Eye) while maskCount === 2 (> 0): polls KB_GET_STATUS and stops early once AUTO appears.
-    const eyeBtn = listEl.children[0]!.querySelector(".kb-mask-action--eye")!;
+    const eyeBtn = listEl.children[0]!.querySelector(".kb-row-btn--eye")!;
     eyeBtn.dispatch("click");
     await vi.advanceTimersByTimeAsync(0);
     expect(statusPollsAfterHide).toBe(0);
@@ -775,7 +775,7 @@ describe("v1.1.0 Stage 1: Core Refactor & Detection Reliability", () => {
     await vi.advanceTimersByTimeAsync(400);
     expect(statusPollsAfterHide).toBe(1);
     expect(listEl.children).toHaveLength(3);
-    expect(listEl.querySelector(".kb-mask-badge--auto")).not.toBeNull();
+    expect(listEl.querySelector(".kb-auto-pill")).not.toBeNull();
 
     // Advance another 5 seconds -> stopped early, zero extra polls!
     await vi.advanceTimersByTimeAsync(5000);
@@ -787,7 +787,7 @@ describe("v1.1.0 Stage 1: Core Refactor & Detection Reliability", () => {
     currentPhase = "searching";
     await initPopupView();
 
-    const delBtn = listEl.children[0]!.querySelector(".kb-mask-action--del")!;
+    const delBtn = listEl.children[0]!.querySelector(".kb-row-btn--del")!;
     delBtn.dispatch("click");
     await vi.advanceTimersByTimeAsync(0);
     expect(statusPollsAfterDelete).toBe(0);
@@ -796,7 +796,7 @@ describe("v1.1.0 Stage 1: Core Refactor & Detection Reliability", () => {
     await vi.advanceTimersByTimeAsync(400);
     expect(statusPollsAfterDelete).toBe(1);
     expect(listEl.children).toHaveLength(2); // m2_lines + auto:t1!
-    expect(listEl.querySelector(".kb-mask-badge--auto")).not.toBeNull();
+    expect(listEl.querySelector(".kb-auto-pill")).not.toBeNull();
 
     // Advance another 5 seconds -> stopped early, zero extra polls!
     await vi.advanceTimersByTimeAsync(5000);
@@ -979,7 +979,7 @@ describe("v1.1.0 Stage 1: Core Refactor & Detection Reliability", () => {
     expect(clearPollCount).toBe(2); // Follow-up poll discovers autoMask
     const listEl = activeDom.elementsById.get("kb-mask-list")!;
     expect(listEl.children).toHaveLength(1);
-    expect(listEl.querySelector(".kb-mask-badge--auto")).not.toBeNull();
+    expect(listEl.querySelector(".kb-auto-pill")).not.toBeNull();
 
     // Stops early once autoMask appears.
     await vi.advanceTimersByTimeAsync(5000);
@@ -990,7 +990,7 @@ describe("v1.1.0 Stage 1: Core Refactor & Detection Reliability", () => {
     currentMasks = [manual1, manual2];
     currentPhase = "searching";
     await initPopupView();
-    const delBtn = listEl.children[0]!.querySelector(".kb-mask-action--del")!;
+    const delBtn = listEl.children[0]!.querySelector(".kb-row-btn--del")!;
     delBtn.dispatch("click");
     await vi.advanceTimersByTimeAsync(0);
 

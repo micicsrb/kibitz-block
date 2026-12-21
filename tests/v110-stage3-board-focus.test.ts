@@ -540,7 +540,6 @@ describe("v1.1.0 Stage 3: Board Focus Mode, Custom Colors, Peek & Board Pick", (
       const backdrop = selectionHost.querySelector(".kb-selection")!;
       const chip = selectionHost.querySelector(".kb-hud-chip")!;
       const hint = selectionHost.querySelector(".kb-hud-hint")!;
-      const redrawTag = selectionHost.querySelector(".kb-hud-tag")!;
       const autoCropBtn = selectionHost.querySelector(".kb-hud-toggle-btn")!;
       const cancelBtn = selectionHost.querySelector(".kb-hud-cancel")!;
       const groups = selectionHost.querySelectorAll(".kb-hud-group");
@@ -551,7 +550,7 @@ describe("v1.1.0 Stage 3: Board Focus Mode, Custom Colors, Peek & Board Pick", (
       expect(roleGroup.hidden).toBe(true);
       expect(styleGroup.hidden).toBe(true);
       expect(autoCropBtn.hidden).toBe(true);
-      expect(redrawTag.hidden).toBe(true);
+      expect(selectionHost.querySelector(".kb-hud-tag")).toBeNull();
       expect(scopeGroup.hidden).toBe(false);
       expect(chip.hidden).toBe(false);
       expect(chip.textContent).toBe("Board Focus");

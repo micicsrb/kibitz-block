@@ -571,7 +571,7 @@ describe("v1.1.0 Stage 2: Non-Destructive Pause/Wake & boardRect CV Plumbing", (
     await initPopupView();
 
     const listEl = activeDom.elementsById.get("kb-mask-list")!;
-    const newMaskBtn = activeDom.elementsById.get("kb-new-mask")!;
+    const newMaskBtn = activeDom.elementsById.get("kb-add-mask")!;
     const clearBtn = activeDom.elementsById.get("kb-clear-masks")!;
     const wakeBtn = activeDom.elementsById.get("kb-toggle-active")!;
 
@@ -580,18 +580,20 @@ describe("v1.1.0 Stage 2: Non-Destructive Pause/Wake & boardRect CV Plumbing", (
 
     const frozenAutoRow = listEl.children[0]!;
     expect(frozenAutoRow.classList.contains("kb-mask-item--paused")).toBe(true);
-    expect(frozenAutoRow.querySelector(".kb-mask-badge--auto")).not.toBeNull();
-    expect(frozenAutoRow.querySelector(".kb-mask-select--role")!.disabled).toBe(true);
-    expect(frozenAutoRow.querySelector(".kb-mask-select--style")!.disabled).toBe(true);
-    expect(frozenAutoRow.querySelector(".kb-mask-action--eye")!.disabled).toBe(true);
+    expect(frozenAutoRow.querySelector(".kb-auto-pill")).not.toBeNull();
+    expect(frozenAutoRow.querySelector(".kb-role-select")).toBeNull();
+    expect(frozenAutoRow.querySelector(".kb-role-label")!.textContent).toBe("Eval");
+    expect(frozenAutoRow.querySelector(".kb-row-btn-spacer")).not.toBeNull();
+    expect(frozenAutoRow.querySelector(".kb-style-trigger")!.disabled).toBe(true);
+    expect(frozenAutoRow.querySelector(".kb-row-btn--eye")!.disabled).toBe(true);
 
-    // Mutating actions disabled while Wake remains prominently clickable.
+    // Mutating actions disabled while Resume remains prominently clickable.
     expect(newMaskBtn.disabled).toBe(true);
     expect(clearBtn.disabled).toBe(true);
     expect(wakeBtn.hidden).toBe(false);
     expect(wakeBtn.disabled).toBe(false);
-    expect(wakeBtn.textContent).toBe("Wake");
-    expect(wakeBtn.classList.contains("kb-btn--wake")).toBe(true);
+    expect(wakeBtn.textContent).toBe("Resume");
+    expect(wakeBtn.classList.contains("kb-header-btn--primary")).toBe(true);
 
     // Hovering a paused row never leaks a non-null highlight message.
     sentMessages.length = 0;
@@ -600,7 +602,7 @@ describe("v1.1.0 Stage 2: Non-Destructive Pause/Wake & boardRect CV Plumbing", (
       sentMessages.some((m) => m.type === "KB_HIGHLIGHT_MASK" && m.maskId !== null),
     ).toBe(false);
 
-    // 5b. Mixed Manual + Frozen Auto while paused on a fresh popup mount, then click Wake -> everything restores!
+    // 5b. Mixed Manual + Frozen Auto while paused on a fresh popup mount, then click Resume -> everything restores!
     activeDom.restore();
     activeDom = installMockDom({ withPopupIds: true });
     installMockExtensionApi(mockExt);
@@ -608,7 +610,7 @@ describe("v1.1.0 Stage 2: Non-Destructive Pause/Wake & boardRect CV Plumbing", (
     await initPopupView();
 
     const listEl2 = activeDom.elementsById.get("kb-mask-list")!;
-    const newMaskBtn2 = activeDom.elementsById.get("kb-new-mask")!;
+    const newMaskBtn2 = activeDom.elementsById.get("kb-add-mask")!;
     const clearBtn2 = activeDom.elementsById.get("kb-clear-masks")!;
     const wakeBtn2 = activeDom.elementsById.get("kb-toggle-active")!;
 
@@ -616,21 +618,20 @@ describe("v1.1.0 Stage 2: Non-Destructive Pause/Wake & boardRect CV Plumbing", (
     expect(listEl2.children).toHaveLength(2);
     const pausedManualRow = listEl2.children[0]!;
     expect(pausedManualRow.classList.contains("kb-mask-item--paused")).toBe(true);
-    expect(pausedManualRow.querySelector(".kb-mask-select--role")!.disabled).toBe(true);
-    expect(pausedManualRow.querySelector(".kb-mask-select--style")!.disabled).toBe(true);
-    expect(pausedManualRow.querySelector(".kb-mask-action--eye")!.disabled).toBe(true);
-    expect(pausedManualRow.querySelector(".kb-mask-action--redraw")!.disabled).toBe(true);
-    expect(pausedManualRow.querySelector(".kb-mask-action--del")!.disabled).toBe(true);
+    expect(pausedManualRow.querySelector(".kb-role-select")!.disabled).toBe(true);
+    expect(pausedManualRow.querySelector(".kb-style-trigger")!.disabled).toBe(true);
+    expect(pausedManualRow.querySelector(".kb-row-btn--eye")!.disabled).toBe(true);
+    expect(pausedManualRow.querySelector(".kb-row-btn--del")!.disabled).toBe(true);
     expect(clearBtn2.disabled).toBe(true);
     expect(newMaskBtn2.disabled).toBe(true);
 
-    // Click Wake -> restores active state immediately.
+    // Click Resume -> restores active state immediately.
     wakeBtn2.dispatch("click");
     await vi.waitFor(() => {
       expect(wakeBtn2.textContent).toBe("Pause");
     });
 
-    expect(wakeBtn2.classList.contains("kb-btn--wake")).toBe(false);
+    expect(wakeBtn2.classList.contains("kb-header-btn--primary")).toBe(false);
     expect(newMaskBtn2.disabled).toBe(false);
     expect(clearBtn2.disabled).toBe(false);
 
@@ -638,16 +639,17 @@ describe("v1.1.0 Stage 2: Non-Destructive Pause/Wake & boardRect CV Plumbing", (
     const activeManualRow = listEl2.children[0]!;
     const activeAutoRow = listEl2.children[1]!;
     expect(activeManualRow.classList.contains("kb-mask-item--paused")).toBe(false);
-    expect(activeManualRow.querySelector(".kb-mask-select--role")!.disabled).toBe(false);
-    expect(activeManualRow.querySelector(".kb-mask-select--style")!.disabled).toBe(false);
-    expect(activeManualRow.querySelector(".kb-mask-action--eye")!.disabled).toBe(false);
-    expect(activeManualRow.querySelector(".kb-mask-action--redraw")!.disabled).toBe(false);
-    expect(activeManualRow.querySelector(".kb-mask-action--del")!.disabled).toBe(false);
+    expect(activeManualRow.querySelector(".kb-role-select")!.disabled).toBe(false);
+    expect(activeManualRow.querySelector(".kb-style-trigger")!.disabled).toBe(false);
+    expect(activeManualRow.querySelector(".kb-row-btn--eye")!.disabled).toBe(false);
+    expect(activeManualRow.querySelector(".kb-row-btn--del")!.disabled).toBe(false);
 
     expect(activeAutoRow.classList.contains("kb-mask-item--paused")).toBe(false);
-    expect(activeAutoRow.querySelector(".kb-mask-select--role")!.disabled).toBe(true); // AUTO role stays read-only
-    expect(activeAutoRow.querySelector(".kb-mask-select--style")!.disabled).toBe(false);
-    expect(activeAutoRow.querySelector(".kb-mask-action--eye")!.disabled).toBe(false);
+    expect(activeAutoRow.querySelector(".kb-role-select")).toBeNull(); // AUTO role is a plain read-only label
+    expect(activeAutoRow.querySelector(".kb-role-label")!.textContent).toBe("Eval");
+    expect(activeAutoRow.querySelector(".kb-row-btn-spacer")).not.toBeNull();
+    expect(activeAutoRow.querySelector(".kb-style-trigger")!.disabled).toBe(false);
+    expect(activeAutoRow.querySelector(".kb-row-btn--eye")!.disabled).toBe(false);
   });
 
   it("6. CvRuntimeSession tracks primaryBoardRect for the largest board, preserves across Pause, and resets to null on scene drop & reset()", async () => {

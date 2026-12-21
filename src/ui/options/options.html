@@ -15,7 +15,7 @@
           <div class="kb-brand-copy">
             <div class="kb-title-row">
               <h1 class="kb-title">KibitzBlock</h1>
-              <span id="kb-version-badge" class="kb-version-badge">v1.0.0</span>
+              <span id="kb-version-badge" class="kb-version-badge">v1.0.1</span>
               <span id="kb-save-status" class="kb-save-status" role="status" aria-live="polite"></span>
             </div>
             <p class="kb-subtitle">Local chess eval and spoiler shield for YouTube &amp; Twitch</p>
@@ -72,19 +72,31 @@
           <h2 class="kb-card-title">Activation &amp; Mask Appearance</h2>
 
           <div class="kb-check-row">
-            <input id="opt-enabled" type="checkbox" name="enabled" class="kb-checkbox" />
             <label for="opt-enabled" class="kb-check-label">
               <strong>Enable KibitzBlock</strong>
               <span>Master toggle across YouTube, Twitch, and embedded players</span>
             </label>
+            <input
+              id="opt-enabled"
+              type="checkbox"
+              role="switch"
+              name="enabled"
+              class="kb-switch"
+            />
           </div>
 
           <div id="opt-auto-detect-row" class="kb-check-row">
-            <input id="opt-auto-detect" type="checkbox" name="autoDetectEnabled" class="kb-checkbox" />
             <label for="opt-auto-detect" class="kb-check-label">
               <strong>Auto-Detect Eval Bars</strong>
               <span id="opt-auto-detect-desc">Automatically find vertical eval bars and fade masks out during camera cuts (runs locally)</span>
             </label>
+            <input
+              id="opt-auto-detect"
+              type="checkbox"
+              role="switch"
+              name="autoDetectEnabled"
+              class="kb-switch"
+            />
           </div>
 
           <fieldset class="kb-fieldset">
@@ -136,6 +148,136 @@
           </fieldset>
         </section>
 
+        <section id="opt-board-controls-card" class="kb-card">
+          <h2 class="kb-card-title">Board Focus &amp; On-Screen Controls</h2>
+
+          <div class="kb-field-row">
+            <div class="kb-field-info">
+              <span class="kb-field-label">Board Focus Background</span>
+              <span class="kb-hint">
+                Backdrop style for surround panels when Board Focus is enabled in the toolbar popup.
+              </span>
+            </div>
+            <div
+              class="kb-seg-control kb-seg-control--2"
+              role="radiogroup"
+              aria-label="Board Focus background style"
+            >
+              <label class="kb-seg-option" for="opt-focus-style-solid">
+                <input
+                  id="opt-focus-style-solid"
+                  type="radio"
+                  name="boardFocusStyle"
+                  value="solid"
+                  checked
+                />
+                <span>Solid Matte</span>
+              </label>
+              <label class="kb-seg-option" for="opt-focus-style-frosted">
+                <input
+                  id="opt-focus-style-frosted"
+                  type="radio"
+                  name="boardFocusStyle"
+                  value="frosted"
+                />
+                <span>Frosted Dark</span>
+              </label>
+            </div>
+          </div>
+
+          <div id="opt-focus-color-row" class="kb-field-row kb-focus-color-row">
+            <div class="kb-field-info">
+              <label for="opt-focus-color-input" class="kb-field-label">Board Focus Matte Color</label>
+              <span id="opt-focus-color-hint" class="kb-hint">
+                Opaque 6-digit hex color used for Solid Matte mode (default #12151c).
+              </span>
+            </div>
+            <div class="kb-color-picker">
+              <div
+                id="opt-focus-swatches"
+                class="kb-swatch-row"
+                role="group"
+                aria-label="Board Focus matte dark swatches"
+              ></div>
+              <div id="opt-focus-hex-field" class="kb-hex-field">
+                <span id="opt-focus-color-dot" class="kb-swatch-dot" aria-hidden="true"></span>
+                <input
+                  id="opt-focus-color-input"
+                  type="text"
+                  name="boardFocusColor"
+                  class="kb-hex-input"
+                  value="#12151c"
+                  maxlength="7"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  aria-describedby="opt-focus-color-hint opt-focus-color-status"
+                />
+              </div>
+            </div>
+          </div>
+          <p id="opt-focus-color-status" class="kb-inline-msg" role="status" aria-live="polite"></p>
+
+          <div class="kb-divider"></div>
+
+          <div class="kb-check-row">
+            <label for="opt-quick-toggle" class="kb-check-label">
+              <strong>Show quick toggle on video player</strong>
+              <span>Display a compact eye button in the top-right corner of the video to temporarily show or hide masks</span>
+            </label>
+            <input
+              id="opt-quick-toggle"
+              type="checkbox"
+              role="switch"
+              name="quickToggleEnabled"
+              class="kb-switch"
+            />
+          </div>
+
+          <div id="opt-quick-toggle-scope-row" class="kb-field-row kb-field-row--indented">
+            <div class="kb-field-info">
+              <span class="kb-field-label">On-Screen Toggle Scope</span>
+              <span class="kb-hint">
+                Choose which masks are revealed when clicking the on-screen eye button.
+              </span>
+            </div>
+            <div
+              class="kb-seg-control kb-seg-control--3"
+              role="radiogroup"
+              aria-label="On-screen eye toggle scope"
+            >
+              <label class="kb-seg-option" for="opt-quick-scope-all">
+                <input
+                  id="opt-quick-scope-all"
+                  type="radio"
+                  name="quickToggleScope"
+                  value="all"
+                  checked
+                />
+                <span>All masks</span>
+              </label>
+              <label class="kb-seg-option" for="opt-quick-scope-custom">
+                <input
+                  id="opt-quick-scope-custom"
+                  type="radio"
+                  name="quickToggleScope"
+                  value="custom"
+                />
+                <span>Custom only</span>
+              </label>
+              <label class="kb-seg-option" for="opt-quick-scope-auto">
+                <input
+                  id="opt-quick-scope-auto"
+                  type="radio"
+                  name="quickToggleScope"
+                  value="auto"
+                />
+                <span>Auto only</span>
+              </label>
+            </div>
+          </div>
+        </section>
+
         <section class="kb-card">
           <h2 class="kb-card-title">Peek, Guess the Eval &amp; Spoiler Shield</h2>
 
@@ -183,11 +325,17 @@
           </div>
 
           <div class="kb-check-row">
-            <input id="opt-hover-peek" type="checkbox" name="hoverPeekEnabled" class="kb-checkbox" />
             <label for="opt-hover-peek" class="kb-check-label">
               <strong>Hover-to-Peek (opt-in)</strong>
               <span>Reveal a masked box automatically after hovering over it for the dwell delay below</span>
             </label>
+            <input
+              id="opt-hover-peek"
+              type="checkbox"
+              role="switch"
+              name="hoverPeekEnabled"
+              class="kb-switch"
+            />
           </div>
 
           <div id="opt-hover-delay-row" class="kb-field-row kb-field-row--indented" hidden>
@@ -212,27 +360,45 @@
           <div class="kb-divider"></div>
 
           <div class="kb-check-row">
-            <input id="opt-guess-eval" type="checkbox" name="guessEvalEnabled" class="kb-checkbox" />
             <label for="opt-guess-eval" class="kb-check-label">
               <strong>Guess the Eval (5-step local trainer)</strong>
               <span>Shows a compact [+- · ± · = · <span class="kb-glyph-flip" aria-hidden="true">±</span><span class="kb-sr-only">∓</span> · -+] picker on eval peek and flashes green, amber, or red locally</span>
             </label>
+            <input
+              id="opt-guess-eval"
+              type="checkbox"
+              role="switch"
+              name="guessEvalEnabled"
+              class="kb-switch"
+            />
           </div>
 
           <div class="kb-check-row">
-            <input id="opt-streamer-mode" type="checkbox" name="streamerMode" class="kb-checkbox" />
             <label for="opt-streamer-mode" class="kb-check-label">
               <strong>Streamer / Coach Mode</strong>
               <span>Suppresses all hover outlines, peek cursors, Guess-the-Eval prompts, and first-run toasts for OBS or coaching</span>
             </label>
+            <input
+              id="opt-streamer-mode"
+              type="checkbox"
+              role="switch"
+              name="streamerMode"
+              class="kb-switch"
+            />
           </div>
 
           <div class="kb-check-row">
-            <input id="opt-yt-progress" type="checkbox" name="hideYoutubeProgressBar" class="kb-checkbox" />
             <label for="opt-yt-progress" class="kb-check-label">
               <strong>Hide Progress Bar (YouTube)</strong>
               <span>Hides scrubber bar, chapters, preview thumbnails, and duration while keeping playback controls usable</span>
             </label>
+            <input
+              id="opt-yt-progress"
+              type="checkbox"
+              role="switch"
+              name="hideYoutubeProgressBar"
+              class="kb-switch"
+            />
           </div>
         </section>
 

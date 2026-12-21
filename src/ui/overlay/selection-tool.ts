@@ -2,7 +2,8 @@
  * Click-to-Snap (10 fps live hover preview + single click) & 5 px drag-fallback Selection Mode
  * with a stationary bottom-center draggable pill HUD (inline segmented pill buttons, drag grip,
  * collapse chip, and drag-only ghost fade) supporting 2 streamlined roles (Eval / Other),
- * per-mask styles (Blur restricted to Other), save scope (Channel / Video), and Redraw.
+ * 3 mask styles (Match / Solid / Blur, Blur restricted to Other), save scope (Channel / Video),
+ * and manual Board Focus selection.
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  */
 
@@ -22,16 +23,9 @@ import type {
   PixelRect,
   SolidColorVariant,
 } from "../../core/types.js";
-import {
-  type FillChoice,
-  fromFillChoice,
-  toFillChoice,
-  toUiRoleValue,
-  type UiRole,
-} from "../shared/ui-helpers.js";
+import { toUiRoleValue, type UiRole } from "../shared/ui-helpers.js";
 
 export type SelectionSaveScope = "channel" | "video";
-export type ReplaceMaskScope = "channel" | "session";
 export type SelectionMode = "mask" | "board";
 
 export interface SelectionCommit {
@@ -42,9 +36,6 @@ export interface SelectionCommit {
   solidVariant?: SolidColorVariant;
   /** Whether drag auto-crop was enabled when committing. */
   autoCropDrag?: boolean;
-  /** Present when redrawing an existing manual mask's bounds in-place. */
-  replaceMaskId?: string;
-  replaceScope?: ReplaceMaskScope;
 }
 
 export interface SelectionStartOptions {
@@ -60,8 +51,6 @@ export interface SelectionStartOptions {
   forceVideoScope?: boolean;
   /** Optional initial state for drag auto-crop (defaults to false: exact drag). */
   autoCropDrag?: boolean;
-  replaceMaskId?: string;
-  replaceScope?: ReplaceMaskScope;
 }
 
 export interface SelectionToolCallbacks {
@@ -93,9 +82,8 @@ export class SelectionTool {
   private styleGroup: HTMLDivElement;
   private scopeGroup: HTMLDivElement;
   private chipLabel: HTMLSpanElement;
-  private redrawTag: HTMLSpanElement;
   private roleButtons: Record<UiRole, HTMLButtonElement>;
-  private fillButtons: Record<FillChoice, HTMLButtonElement>;
+  private styleButtons: Record<MaskFillStyle, HTMLButtonElement>;
   private channelBtn: HTMLButtonElement;
   private videoBtn: HTMLButtonElement;
   private autoCropBtn: HTMLButtonElement;
@@ -109,9 +97,7 @@ export class SelectionTool {
   private autoCropDrag = false;
   private saveScope: SelectionSaveScope = "channel";
   private selectedRole: UiRole = "eval";
-  private selectedFill: FillChoice = "auto";
-  private replaceMaskId: string | undefined;
-  private replaceScope: ReplaceMaskScope | undefined;
+  private selectedStyle: MaskFillStyle = "sampled";
 
   private hudCollapsed = false;
   private hudDragging = false;
@@ -154,11 +140,6 @@ export class SelectionTool {
     this.controlsWrap = document.createElement("div");
     this.controlsWrap.className = "kb-hud-controls";
 
-    this.redrawTag = document.createElement("span");
-    this.redrawTag.className = "kb-hud-tag";
-    this.redrawTag.textContent = "Redraw";
-    this.redrawTag.hidden = true;
-
     // Inline segmented pill group: Role (Eval / Other)
     this.roleGroup = document.createElement("div");
     this.roleGroup.className = "kb-hud-group";
@@ -173,21 +154,19 @@ export class SelectionTool {
       lines: otherRoleBtn,
     };
 
-    // Inline segmented pill group: Style (Match / Slate / Black / Blur)
+    // Inline segmented pill group: Style (Match / Solid / Blur)
     this.styleGroup = document.createElement("div");
     this.styleGroup.className = "kb-hud-group";
     this.styleGroup.setAttribute("role", "group");
     this.styleGroup.setAttribute("aria-label", "Mask style");
 
-    const autoFillBtn = this.createSegButton("Match", "Mask style: Match surrounding rim");
-    const slateFillBtn = this.createSegButton("Slate", "Mask style: Flat Dark Slate");
-    const blackFillBtn = this.createSegButton("Black", "Mask style: Solid Black");
+    const matchFillBtn = this.createSegButton("Match", "Mask style: Match surrounding rim");
+    const solidFillBtn = this.createSegButton("Solid", "Mask style: Solid dark matte");
     const blurFillBtn = this.createSegButton("Blur", "Mask style: Frosted Blur (Other masks only)");
-    this.styleGroup.append(autoFillBtn, slateFillBtn, blackFillBtn, blurFillBtn);
-    this.fillButtons = {
-      auto: autoFillBtn,
-      slate: slateFillBtn,
-      black: blackFillBtn,
+    this.styleGroup.append(matchFillBtn, solidFillBtn, blurFillBtn);
+    this.styleButtons = {
+      sampled: matchFillBtn,
+      solid: solidFillBtn,
       blur: blurFillBtn,
     };
 
@@ -214,7 +193,6 @@ export class SelectionTool {
     this.autoCropBtn.title = "Auto-fit dragged box to nearby high-contrast edges";
 
     this.controlsWrap.append(
-      this.redrawTag,
       this.roleGroup,
       this.styleGroup,
       this.scopeGroup,
@@ -286,10 +264,10 @@ export class SelectionTool {
       this.setRole("lines");
     });
 
-    (Object.keys(this.fillButtons) as FillChoice[]).forEach((choice) => {
-      this.fillButtons[choice].addEventListener("click", () => {
-        if (this.fillButtons[choice].disabled) return;
-        this.setFill(choice);
+    (Object.keys(this.styleButtons) as MaskFillStyle[]).forEach((styleChoice) => {
+      this.styleButtons[styleChoice].addEventListener("click", () => {
+        if (this.styleButtons[styleChoice].disabled) return;
+        this.setStyle(styleChoice);
       });
     });
 
@@ -364,8 +342,6 @@ export class SelectionTool {
     this.active = true;
     this.mode = options.mode === "board" ? "board" : "mask";
     this.canvasDegraded = options.canvasDegraded;
-    this.replaceMaskId = this.mode === "mask" ? options.replaceMaskId : undefined;
-    this.replaceScope = this.mode === "mask" ? options.replaceScope : undefined;
     this.pointerDown = false;
     this.pointerId = null;
     this.isDragging = false;
@@ -375,39 +351,30 @@ export class SelectionTool {
     this.lastHoverTimestamp = 0;
 
     const isBoardMode = this.mode === "board";
-    const isRedraw = !isBoardMode && Boolean(options.replaceMaskId);
     this.hud.setAttribute(
       "aria-label",
       isBoardMode ? "Board Focus selection controls" : "Mask selection controls",
     );
 
-    this.redrawTag.hidden = !isRedraw;
     this.roleGroup.hidden = isBoardMode;
     this.styleGroup.hidden = isBoardMode;
     this.scopeGroup.hidden = false;
     this.autoCropBtn.hidden = isBoardMode;
     this.collapseBtn.hidden = isBoardMode;
-    this.chipLabel.textContent = isBoardMode ? "Board Focus" : isRedraw ? "Redraw" : "Mask";
+    this.chipLabel.textContent = isBoardMode ? "Board Focus" : "Mask";
 
     if (!isBoardMode) {
       const initialRole: UiRole = toUiRoleValue(options.role);
       const safeStyle = sanitizeMaskStyle(initialRole, options.style ?? "sampled");
-      const rawInitialFill = toFillChoice(safeStyle, options.solidVariant ?? "slate");
-      this.selectedFill =
-        options.canvasDegraded && rawInitialFill === "auto" ? "slate" : rawInitialFill;
+      this.selectedStyle =
+        options.canvasDegraded && safeStyle === "sampled" ? "solid" : safeStyle;
       this.setRole(initialRole);
       this.setAutoCropDrag(Boolean(options.autoCropDrag) && !options.canvasDegraded);
     } else {
       this.setAutoCropDrag(false);
     }
 
-    if (isRedraw) {
-      const targetScope: SelectionSaveScope =
-        options.replaceScope === "session" ? "video" : "channel";
-      this.channelBtn.disabled = targetScope !== "channel";
-      this.videoBtn.disabled = targetScope !== "video";
-      this.setSaveScope(targetScope);
-    } else if (options.channelId && !options.forceVideoScope) {
+    if (options.channelId && !options.forceVideoScope) {
       this.channelBtn.disabled = false;
       this.videoBtn.disabled = false;
       this.channelBtn.setAttribute(
@@ -451,8 +418,8 @@ export class SelectionTool {
   setCanvasDegraded(degraded: boolean): void {
     this.canvasDegraded = degraded;
 
-    this.fillButtons.auto.disabled = degraded;
-    this.fillButtons.auto.title = degraded
+    this.styleButtons.sampled.disabled = degraded;
+    this.styleButtons.sampled.title = degraded
       ? "Unavailable: pixel readback blocked"
       : "Match surrounding rim color";
 
@@ -465,8 +432,8 @@ export class SelectionTool {
       this.setAutoCropDrag(false);
       this.lastSnapPreviewRect = null;
       this.hidePreview();
-      if (this.selectedFill === "auto") {
-        this.setFill("slate");
+      if (this.selectedStyle === "sampled") {
+        this.setStyle("solid");
       }
       if (this.active) {
         this.showHint(
@@ -486,8 +453,6 @@ export class SelectionTool {
     if (!this.active) return;
     this.active = false;
     this.mode = "mask";
-    this.replaceMaskId = undefined;
-    this.replaceScope = undefined;
     this.pointerDown = false;
     this.pointerId = null;
     this.isDragging = false;
@@ -519,24 +484,25 @@ export class SelectionTool {
     this.roleButtons.lines.setAttribute("aria-pressed", role === "lines" ? "true" : "false");
 
     const blurDisabled = role === "eval";
-    this.fillButtons.blur.disabled = blurDisabled;
-    this.fillButtons.blur.title = blurDisabled ? "Blur is disabled for Eval masks" : "";
+    this.styleButtons.blur.disabled = blurDisabled;
+    this.styleButtons.blur.title = blurDisabled ? "Blur is disabled for Eval masks" : "";
 
-    if (blurDisabled && this.selectedFill === "blur") {
-      this.setFill(this.canvasDegraded ? "slate" : "auto");
+    if (blurDisabled && this.selectedStyle === "blur") {
+      this.setStyle(this.canvasDegraded ? "solid" : "sampled");
     } else {
-      this.setFill(this.selectedFill);
+      this.setStyle(this.selectedStyle);
     }
   }
 
-  private setFill(fill: FillChoice): void {
-    let safeFill: FillChoice = this.selectedRole === "eval" && fill === "blur" ? "auto" : fill;
-    if (this.canvasDegraded && safeFill === "auto") {
-      safeFill = "slate";
+  private setStyle(style: MaskFillStyle): void {
+    let safeStyle: MaskFillStyle =
+      this.selectedRole === "eval" && style === "blur" ? "sampled" : style;
+    if (this.canvasDegraded && safeStyle === "sampled") {
+      safeStyle = "solid";
     }
-    this.selectedFill = safeFill;
-    (Object.keys(this.fillButtons) as FillChoice[]).forEach((choice) => {
-      this.fillButtons[choice].setAttribute("aria-pressed", choice === safeFill ? "true" : "false");
+    this.selectedStyle = safeStyle;
+    (Object.keys(this.styleButtons) as MaskFillStyle[]).forEach((choice) => {
+      this.styleButtons[choice].setAttribute("aria-pressed", choice === safeStyle ? "true" : "false");
     });
   }
 
@@ -697,11 +663,9 @@ export class SelectionTool {
   private commitRect(rect: NormalizedRect): void {
     const scope = this.saveScope;
     const role: MaskRole = this.selectedRole;
-    const { style: rawStyle, solidVariant } = fromFillChoice(this.selectedFill);
-    const style = sanitizeMaskStyle(role, rawStyle);
+    const style = sanitizeMaskStyle(role, this.selectedStyle);
+    const solidVariant: SolidColorVariant | undefined = style === "solid" ? "slate" : undefined;
     const autoCropDrag = this.autoCropDrag;
-    const replaceMaskId = this.replaceMaskId;
-    const replaceScope = this.replaceScope;
     this.stop();
     this.callbacks.onCommit({
       rect,
@@ -710,8 +674,6 @@ export class SelectionTool {
       style,
       solidVariant,
       autoCropDrag,
-      replaceMaskId,
-      replaceScope,
     });
   }
 

@@ -306,38 +306,67 @@ export function installMockDom(
     };
 
     register("span", "kb-status-dot");
+    register("button", "kb-toggle-active");
+    register("button", "kb-open-options");
     register("section", "kb-unsupported-card");
     register("button", "kb-unsupported-options");
-    register("section", "kb-status-card");
-    register("section", "kb-toggles-section");
-    register("div", "kb-peek-hint");
+    register("section", "kb-context-strip");
     register("span", "kb-platform-tag");
-    register("div", "kb-channel");
-    register("div", "kb-summary");
-    register("button", "kb-toggle-active");
+    register("span", "kb-channel-name");
+    register("span", "kb-mode-tag");
+    register("button", "kb-rule-toggle");
+    register("div", "kb-context-subline");
     register("div", "kb-channel-rule-row");
-    register("p", "kb-canvas-warning");
+    register("input", "kb-rule-default", { type: "radio", name: "channel-rule", value: "auto" });
+    register("input", "kb-rule-allow", { type: "radio", name: "channel-rule", value: "allow" });
+    register("input", "kb-rule-block", { type: "radio", name: "channel-rule", value: "block" });
+
+    const banner = register("div", "kb-status-banner");
+    const bannerIcon = register("svg", "kb-banner-icon");
+    const bannerText = register("span", "kb-status-banner-text");
+    banner.append(bannerIcon, bannerText);
+
+    register("section", "kb-board-strip");
+    register("svg", "kb-board-icon");
+    register("span", "kb-board-badge");
+    register("button", "kb-board-pick");
+    register("button", "kb-board-clear");
+    register("input", "kb-toggle-board-focus", { type: "checkbox" });
+
     register("section", "kb-masks-section");
-    register("ul", "kb-mask-list");
-    register("button", "kb-new-mask");
-    register("button", "kb-copy-share");
+    register("div", "kb-masks-bar");
+    register("div", "kb-layout-controls");
+    register("select", "kb-layout-select");
+    register("button", "kb-layout-new");
+    register("button", "kb-layout-edit");
     register("span", "kb-copy-feedback");
+    register("button", "kb-rescan-masks");
+
+    const layoutForm = register("div", "kb-layout-form", { hidden: true });
+    const layoutInput = register("input", "kb-layout-input", { type: "text" });
+    const layoutSave = register("button", "kb-layout-save");
+    const layoutDelete = register("button", "kb-layout-delete");
+    const layoutCancel = register("button", "kb-layout-cancel");
+    layoutForm.append(layoutInput, layoutSave, layoutDelete, layoutCancel);
+
+    register("ul", "kb-mask-list");
+    register("button", "kb-add-mask");
+    register("button", "kb-copy-code");
     register("button", "kb-clear-masks");
+
+    register("section", "kb-toggles-section");
     register("label", "kb-autodetect-row");
     register("input", "kb-toggle-autodetect", { type: "checkbox" });
     register("label", "kb-guess-row");
     register("input", "kb-toggle-guess", { type: "checkbox" });
     register("input", "kb-toggle-streamer", { type: "checkbox" });
-    register("label", "kb-yt-progress-row");
-    register("input", "kb-toggle-yt-progress", { type: "checkbox" });
-    register("kbd", "kb-peek-key-kbd");
-    register("button", "kb-open-options");
-    register("a", "kb-link-github");
-    register("a", "kb-link-kofi");
+    register("label", "kb-progress-row");
+    register("input", "kb-toggle-progress", { type: "checkbox" });
 
-    for (const val of ["auto", "allow", "block"]) {
-      register("input", `kb-rule-${val}`, { type: "radio", name: "channel-rule", value: val });
-    }
+    register("a", "kb-link-github");
+    register("span", "kb-peek-hint");
+    register("kbd", "kb-peek-key-kbd");
+    register("a", "kb-link-kofi");
   }
 
   g.Node = FakeElement;
