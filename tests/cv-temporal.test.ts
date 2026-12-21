@@ -5,7 +5,12 @@
 
 import { describe, expect, it } from "vitest";
 import { computeRectIou, type EvalBarDetection } from "../src/core/cv/eval-detector.js";
-import { TemporalEvalTracker } from "../src/core/cv/temporal.js";
+import {
+  selectPrimaryBoardRect,
+  TemporalEvalTracker,
+  type TrackedEvalBar,
+} from "../src/core/cv/temporal.js";
+import type { NormalizedRect } from "../src/core/types.js";
 
 function makeDet(
   x: number,
@@ -15,12 +20,14 @@ function makeDet(
   boardSide: "left" | "right" = "right",
   kind: "bimodal" | "uniform" = "bimodal",
   confidence = 0.92,
+  boardRect?: NormalizedRect,
 ): EvalBarDetection {
   return {
     rect: { x, y, w, h },
     boardSide,
     kind,
     confidence,
+    ...(boardRect ? { boardRect } : {}),
   };
 }
 
@@ -232,5 +239,121 @@ describe("TemporalEvalTracker", () => {
     expect(locked.phase).toBe("locked");
     expect(locked.activeBars).toHaveLength(2);
     expect(locked.activeBars.map((b) => b.rect)).toEqual([leftBoardBar.rect, rightBoardBar.rect]);
+  });
+
+  it("propagates boardRect with deadband smoothing and clears it cleanly on hide, expire, and reset", () => {
+    const tracker = new TemporalEvalTracker({
+      lockTicks: 2,
+      hideAfterMissedTicks: 2,
+      relockTicks: 1,
+      jitterDeadbandNorm: 0.0015,
+    });
+    const baseBoard: NormalizedRect = { x: 0.2333, y: 0.0815, w: 0.4667, h: 0.8296 };
+    const jitteredBoard: NormalizedRect = { x: 0.2344, y: 0.0825, w: 0.4667, h: 0.8296 };
+    const shiftedBoard: NormalizedRect = { x: 0.241, y: 0.085, w: 0.4667, h: 0.8296 };
+
+    const det1 = makeDet(0.2, 0.0815, 0.02, 0.8296, "right", "bimodal", 0.94, baseBoard);
+    tracker.update([det1]);
+    const locked = tracker.update([det1]);
+    expect(locked.activeBars).toHaveLength(1);
+    expect(locked.activeBars[0]!.boardRect).toEqual(baseBoard);
+
+    // 1 px jitter inside deadband keeps boardRect frozen.
+    const afterJitter = tracker.update([
+      makeDet(0.201, 0.082, 0.02, 0.8296, "right", "bimodal", 0.94, jitteredBoard),
+    ]);
+    expect(afterJitter.activeBars[0]!.boardRect).toEqual(baseBoard);
+
+    // Real shift beyond deadband snaps boardRect immediately.
+    const afterShift = tracker.update([
+      makeDet(0.207, 0.085, 0.02, 0.8296, "right", "bimodal", 0.94, shiftedBoard),
+    ]);
+    expect(afterShift.activeBars[0]!.boardRect).toEqual(shiftedBoard);
+
+    // Camera cut hides track (immediateHide) -> activeBars drops and boardRect clears.
+    const hidden = tracker.update([], { immediateHide: true });
+    expect(hidden.phase).toBe("hidden");
+    expect(hidden.activeBars).toHaveLength(0);
+
+    // Fast re-lock without a boardRect does NOT leak the stale pre-hide boardRect.
+    const relockedNoBoard = tracker.update([makeDet(0.207, 0.085, 0.02, 0.8296)]);
+    expect(relockedNoBoard.phase).toBe("locked");
+    expect(relockedNoBoard.activeBars[0]!.boardRect).toBeUndefined();
+
+    // Re-attaching a valid boardRect and resetting clears everything cleanly.
+    const relockedWithBoard = tracker.update([
+      makeDet(0.207, 0.085, 0.02, 0.8296, "right", "bimodal", 0.94, baseBoard),
+    ]);
+    expect(relockedWithBoard.activeBars[0]!.boardRect).toEqual(baseBoard);
+
+    tracker.reset();
+    expect(tracker.getSnapshot().activeBars).toEqual([]);
+  });
+});
+
+describe("selectPrimaryBoardRect", () => {
+  function makeTrackedBar(
+    id: string,
+    boardRect: NormalizedRect | undefined,
+    confidence = 0.92,
+  ): TrackedEvalBar {
+    return {
+      id,
+      rect: { x: 0.1, y: 0.1, w: 0.02, h: 0.7 },
+      boardSide: "right",
+      kind: "bimodal",
+      confidence,
+      lockedTicks: 2,
+      missedTicks: 0,
+      ...(boardRect ? { boardRect } : {}),
+    };
+  }
+
+  it("returns null immediately when no locked track has a valid boardRect", () => {
+    expect(selectPrimaryBoardRect([], null)).toBeNull();
+    expect(
+      selectPrimaryBoardRect(
+        [makeTrackedBar("t1", undefined)],
+        { x: 0.2, y: 0.1, w: 0.45, h: 0.8 },
+      ),
+    ).toBeNull();
+  });
+
+  it("picks the largest locked board over a smaller PiP board", () => {
+    const mainBoard: NormalizedRect = { x: 0.08, y: 0.1, w: 0.42, h: 0.75 }; // area 0.315
+    const pipBoard: NormalizedRect = { x: 0.72, y: 0.55, w: 0.2, h: 0.35 }; // area 0.070
+
+    const picked = selectPrimaryBoardRect(
+      [makeTrackedBar("pip", pipBoard, 0.96), makeTrackedBar("main", mainBoard, 0.90)],
+      null,
+    );
+    expect(picked).toEqual(mainBoard);
+  });
+
+  it("respects the default 1.15 area-hysteresis ratio before switching away from previousPrimary", () => {
+    const boardA: NormalizedRect = { x: 0.05, y: 0.1, w: 0.4, h: 0.5 }; // area 0.200
+    // 1.10x larger than boardA (< 1.15x hysteresis threshold) -> must keep tracking boardA.
+    const boardBMinor: NormalizedRect = { x: 0.52, y: 0.1, w: 0.44, h: 0.5 }; // area 0.220 (1.10x)
+    // 1.20x larger than boardA (>= 1.15x threshold) -> must switch to boardBMajor.
+    const boardBMajor: NormalizedRect = { x: 0.52, y: 0.1, w: 0.48, h: 0.5 }; // area 0.240 (1.20x)
+
+    // Slightly jittered boardA (still IoU >= 0.50 with previousPrimary) stays selected over 1.10x boardBMinor.
+    const boardAJittered: NormalizedRect = { x: 0.052, y: 0.102, w: 0.4, h: 0.5 };
+    const held = selectPrimaryBoardRect(
+      [makeTrackedBar("a", boardAJittered), makeTrackedBar("b", boardBMinor)],
+      boardA,
+    );
+    expect(held).toEqual(boardAJittered);
+
+    // Switches cleanly once another locked board exceeds previousPrimary by >= 15%.
+    const switched = selectPrimaryBoardRect(
+      [makeTrackedBar("a", boardAJittered), makeTrackedBar("b", boardBMajor)],
+      boardA,
+    );
+    expect(switched).toEqual(boardBMajor);
+
+    // If previousPrimary disappears from locked tracks, falls back immediately to the largest remaining board.
+    const fallback = selectPrimaryBoardRect([makeTrackedBar("b", boardBMinor)], boardA);
+    expect(fallback).toEqual(boardBMinor);
   });
 });

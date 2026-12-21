@@ -53,6 +53,7 @@ export interface EvalBarDetection {
   readonly confidence: number;
   readonly boardSide: BoardSide;
   readonly kind: EvalBarKind;
+  readonly boardRect?: NormalizedRect;
 }
 
 /** Tuning options for full-frame `detectEvalBars`. */
@@ -88,6 +89,7 @@ export interface VerifyEvalRoiResult {
   readonly refinedRect?: NormalizedRect;
   readonly boardSide?: BoardSide;
   readonly kind?: EvalBarKind;
+  readonly boardRect?: NormalizedRect;
 }
 
 interface ColumnRun {
@@ -1886,6 +1888,7 @@ export function detectEvalBars(
       confidence: round4(cand.confidence),
       boardSide: cand.board.side,
       kind: cand.photo.kind as EvalBarKind,
+      ...(cand.board.boardRect ? { boardRect: cand.board.boardRect } : {}),
     });
 
     if (detections.length >= maxDetections) break;
@@ -1984,6 +1987,7 @@ function verifyEvalRoiOnGray(
     refinedRect,
     boardSide: best.board.side,
     kind: best.photo.kind as EvalBarKind,
+    ...(best.board.boardRect ? { boardRect: best.board.boardRect } : {}),
   };
 }
 

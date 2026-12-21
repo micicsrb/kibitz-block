@@ -15,6 +15,7 @@ import {
   computeSceneSignature,
 } from "../core/cv/features.js";
 import {
+  selectPrimaryBoardRect,
   type TemporalDetectionInput,
   TemporalEvalTracker,
   type TemporalTrackerSnapshot,
@@ -63,6 +64,7 @@ export interface CvSessionDiagnostics {
   readonly hasCvTimer: boolean;
   readonly hasRetryTimer: boolean;
   readonly hasFastConfirmTimer: boolean;
+  readonly primaryBoardRect: NormalizedRect | null;
   readonly trackerSnapshot: TemporalTrackerSnapshot;
 }
 
@@ -102,6 +104,17 @@ export class CvRuntimeSession {
     rememberHiddenTicks: 90,
   });
   private verifiedManualTracker = new VerifiedManualMaskTracker(2);
+  private verifiedManualBoards = new Map<
+    string,
+    {
+      rect: NormalizedRect;
+      boardRect: NormalizedRect;
+      boardSide: "left" | "right";
+      kind: "bimodal" | "uniform";
+      confidence: number;
+    }
+  >();
+  private primaryBoardRect: NormalizedRect | null = null;
   private lastSceneSignature: Uint8Array | null = null;
   private emptyScanStreak = 0;
   private emptySkipCounter = 0;
@@ -121,6 +134,10 @@ export class CvRuntimeSession {
     return this.autoTracker.getSnapshot();
   }
 
+  getPrimaryBoardRect(): NormalizedRect | null {
+    return this.primaryBoardRect;
+  }
+
   getDiagnostics(): CvSessionDiagnostics {
     return {
       emptyScanStreak: this.emptyScanStreak,
@@ -130,6 +147,7 @@ export class CvRuntimeSession {
       hasCvTimer: this.cvTimer !== null,
       hasRetryTimer: this.retryTimer !== null,
       hasFastConfirmTimer: this.fastConfirmTimer !== null,
+      primaryBoardRect: this.primaryBoardRect,
       trackerSnapshot: this.autoTracker.getSnapshot(),
     };
   }
@@ -144,22 +162,33 @@ export class CvRuntimeSession {
 
   resetVerifiedManualTracker(): void {
     this.verifiedManualTracker.reset();
+    this.verifiedManualBoards.clear();
+    this.refreshPrimaryBoardRect(this.autoTracker.getSnapshot().activeBars);
   }
 
   resetAutoTracker(): void {
     this.autoTracker.reset();
+    this.refreshPrimaryBoardRect([]);
+  }
+
+  reset(): void {
+    this.resetRouteState();
   }
 
   suspend(): void {
     this.stopTimers();
     this.autoTracker.reset();
     this.verifiedManualTracker.reset();
+    this.verifiedManualBoards.clear();
+    this.primaryBoardRect = null;
   }
 
   resetRouteState(): void {
     this.stopTimers();
     this.autoTracker.reset();
     this.verifiedManualTracker.reset();
+    this.verifiedManualBoards.clear();
+    this.primaryBoardRect = null;
     this.lastSceneSignature = null;
     this.emptyScanStreak = 0;
     this.emptySkipCounter = 0;
@@ -313,7 +342,8 @@ export class CvRuntimeSession {
 
     const largeSceneChange = prevSceneSig !== null && sceneDelta >= SCENE_CHANGE_WAKE_DELTA;
     const isSeek = reason === "seek";
-    const immediateHide = isSeek || largeSceneChange;
+    const isWake = reason === "wake";
+    const immediateHide = isSeek || isWake || largeSceneChange;
     const isImmediateTrigger = reason !== "timer" || prevSceneSig === null || largeSceneChange;
 
     if (isImmediateTrigger) {
@@ -367,8 +397,18 @@ export class CvRuntimeSession {
     for (let i = 0; i < batchItems.length; i++) {
       const item = batchItems[i]!;
       if (item.kind !== "manual" || !item.manualMaskId) continue;
-      if (batchResults[i]?.present) {
+      const res = batchResults[i];
+      if (res?.present) {
         verifiedManualIds.add(item.manualMaskId);
+        if (res.boardRect && res.refinedRect && res.boardSide && res.kind) {
+          this.verifiedManualBoards.set(item.manualMaskId, {
+            rect: res.refinedRect,
+            boardRect: res.boardRect,
+            boardSide: res.boardSide,
+            kind: res.kind,
+            confidence: res.confidence,
+          });
+        }
       }
     }
 
@@ -377,6 +417,11 @@ export class CvRuntimeSession {
       verifiedManualIds,
       { immediateHide },
     );
+    for (const id of Array.from(this.verifiedManualBoards.keys())) {
+      if (!visibleVerifiedManualIds.has(id)) {
+        this.verifiedManualBoards.delete(id);
+      }
+    }
 
     let verifiedManualDropped = false;
     for (const prevId of prevVisibleVerifiedIds) {
@@ -421,6 +466,7 @@ export class CvRuntimeSession {
         boardSide: res.boardSide,
         kind: res.kind,
         trusted: item.kind === "cached" || item.kind === "bundled",
+        ...(res.boardRect ? { boardRect: res.boardRect } : {}),
       });
     }
 
@@ -521,6 +567,7 @@ export class CvRuntimeSession {
       visibleManualMasks,
       this.deps.getSettings(),
     );
+    this.refreshPrimaryBoardRect(trackerSnapshot.activeBars);
 
     // 4. Persist newly locked auto-detected ROIs into storage.local when changed.
     if (trackerSnapshot.activeBars.length > 0) {
@@ -641,6 +688,23 @@ export class CvRuntimeSession {
     }
 
     return items;
+  }
+
+  private refreshPrimaryBoardRect(activeBars: readonly TrackedEvalBar[]): void {
+    const boardTracks: TrackedEvalBar[] = activeBars.slice();
+    for (const [id, info] of this.verifiedManualBoards) {
+      boardTracks.push({
+        id: `manual:${id}`,
+        rect: info.rect,
+        boardRect: info.boardRect,
+        boardSide: info.boardSide,
+        kind: info.kind,
+        confidence: info.confidence,
+        lockedTicks: 1,
+        missedTicks: 0,
+      });
+    }
+    this.primaryBoardRect = selectPrimaryBoardRect(boardTracks, this.primaryBoardRect);
   }
 
   private maybePersistLockedRois(bars: readonly TrackedEvalBar[], frameAspect: number): void {

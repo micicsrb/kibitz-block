@@ -146,7 +146,7 @@ export class PlayerController {
   };
   private cachedChannelRois: CachedChannelRois | null = null;
   private bundledPreset: ChannelPreset | null = null;
-  private tabOverrides = new Map<string, "active" | "paused">();
+  private tabOverride: "active" | "paused" | null = null;
   private lastSelectionHudPrefs: SelectionHudPreferences | null = null;
   private activation: ActivationDecision;
   private storageNotice: string | null = null;
@@ -375,6 +375,10 @@ export class PlayerController {
     return this.selectionTool;
   }
 
+  getOverlayHost(): ShadowOverlayHost {
+    return this.host;
+  }
+
   getStatus(): PageStatus {
     return this.buildStatus();
   }
@@ -536,17 +540,27 @@ export class PlayerController {
         return { ok: true, status: this.buildStatus() };
 
       case "KB_RESCAN":
-        if (this.isAutoDetectEffective()) {
+        if (
+          this.activation.reason !== "tab_override_paused" &&
+          this.isAutoDetectEffective()
+        ) {
           this.cvSession.rescan();
         }
         return { ok: true, status: this.buildStatus() };
 
       case "KB_TOGGLE_TAB_ACTIVE": {
-        const key = this.getTabOverrideKey();
         if (this.activation.active) {
-          this.tabOverrides.set(key, "paused");
+          this.tabOverride = "paused";
+        } else if (this.tabOverride === "paused") {
+          const withoutOverride = evaluateActivation({
+            settings: this.settings,
+            context: this.buildMatchContext(),
+            hasActiveMasks: this.masks.hasAnyStoredOrActiveMasks(),
+            tabOverride: null,
+          });
+          this.tabOverride = withoutOverride.active ? null : "active";
         } else {
-          this.tabOverrides.set(key, "active");
+          this.tabOverride = "active";
         }
         this.recomputeActivation(true);
         return { ok: true, status: this.buildStatus() };
@@ -563,9 +577,8 @@ export class PlayerController {
           this.currentChannel.channelId,
           message.rule,
         );
-        // Clear any temporary session tab override so the chosen persistent rule takes effect immediately.
-        this.tabOverrides.delete(this.currentChannel.channelId);
-        this.tabOverrides.delete(this.getTabOverrideKey());
+        // Clear any route-scoped session override so the chosen persistent rule takes effect immediately.
+        this.tabOverride = null;
         this.settings = await saveSettings({ channelRules: nextRules });
         this.applySettingsChange(prevAutoEffective);
         return { ok: true, status: this.buildStatus() };
@@ -623,7 +636,7 @@ export class PlayerController {
         }
 
         if (!this.activation.active) {
-          this.tabOverrides.set(this.getTabOverrideKey(), "active");
+          this.tabOverride = "active";
           this.recomputeActivation(false);
         }
 
@@ -689,6 +702,10 @@ export class PlayerController {
         return { ok: true, status: this.buildStatus() };
 
       case "KB_HIGHLIGHT_MASK":
+        if (!this.activation.active || this.activation.reason === "tab_override_paused") {
+          this.setPopupHoverHighlight(null);
+          return { ok: true };
+        }
         this.setPopupHoverHighlight(message.maskId);
         return { ok: true };
 
@@ -764,24 +781,20 @@ export class PlayerController {
     return !this.frameSampler.isDegraded();
   }
 
-  private getTabOverrideKey(): string {
-    return this.currentChannel?.channelId ?? this.currentVideoId ?? "__tab__";
-  }
-
-  private getCurrentTabOverride(): "active" | "paused" | null {
-    const channelKey = this.currentChannel?.channelId;
-    if (channelKey && this.tabOverrides.has(channelKey)) {
-      return this.tabOverrides.get(channelKey) ?? null;
-    }
-    const videoKey = this.currentVideoId;
-    if (videoKey && this.tabOverrides.has(videoKey)) {
-      return this.tabOverrides.get(videoKey) ?? null;
-    }
-    return this.tabOverrides.get("__tab__") ?? null;
-  }
-
   private getEffectiveChannelIdHint(): string | null {
     return this.currentChannel?.channelId ?? this.currentMetadata.embedChannelHint ?? null;
+  }
+
+  private isPausedSessionWithFrozenAuto(): boolean {
+    return (
+      this.activation.reason === "tab_override_paused" &&
+      this.settings.enabled &&
+      this.settings.autoDetectEnabled &&
+      !this.isExcluded &&
+      !this.inPip &&
+      !this.frameSampler.isDegraded() &&
+      this.currentVideoId !== null
+    );
   }
 
   private isAutoDetectEffective(): boolean {
@@ -881,18 +894,18 @@ export class PlayerController {
     cvAction: CvActivationAction = "auto",
   ): void {
     const prevActive = this.activation.active;
+    const prevReason = this.activation.reason;
 
     this.activation = evaluateActivation({
       settings: this.settings,
       context: this.buildMatchContext(),
       hasActiveMasks: this.masks.hasAnyStoredOrActiveMasks(),
-      tabOverride: this.getCurrentTabOverride(),
+      tabOverride: this.tabOverride,
     });
 
     this.updateProgressBarShield();
 
-    if (!this.activation.active || this.isExcluded || !this.currentVideoId) {
-      // Dormant or paused: tear down overlay, CV timers, and canvas resources cleanly.
+    if (this.isExcluded || !this.currentVideoId) {
       this.cvSession.stopTimers();
       this.clearRebindTimer();
       if (prevActive || this.host.isMounted()) {
@@ -902,12 +915,35 @@ export class PlayerController {
       return;
     }
 
+    if (!this.activation.active) {
+      if (this.activation.reason === "tab_override_paused" && this.settings.enabled) {
+        this.pauseOverlaySession();
+        return;
+      }
+      // True teardown: !settings.enabled, dormant_non_chess, channel_rule_block, manual_only_dormant.
+      this.cvSession.stopTimers();
+      this.clearRebindTimer();
+      if (prevActive || this.host.isMounted()) {
+        this.suspendActiveOverlay();
+      }
+      void notifyBackgroundBadge(0);
+      return;
+    }
+
+    const wakingFromPausedSession =
+      !prevActive && prevReason === "tab_override_paused" && this.host.isMounted();
+
     // Active: mount overlay lazily (or recover from a swapped/detached <video>).
     const adapterVideo = this.adapter.getVideoElement();
     const observedVideo = this.videoObserver.getVideo();
     const video = adapterVideo && adapterVideo.isConnected ? adapterVideo : observedVideo;
     if (video && video.isConnected) {
       this.ensureMountedForVideo(video);
+    }
+
+    if (wakingFromPausedSession) {
+      this.host.setVisible(!this.inPip);
+      this.videoObserver.recomputeGeometry();
     }
 
     this.syncMasksToOverlay(forceResample || !prevActive, false);
@@ -931,6 +967,27 @@ export class PlayerController {
       !this.isExcluded &&
       this.currentVideoId !== null;
     this.ytProgressShield.setEnabled(shouldHide);
+  }
+
+  /**
+   * Non-destructive Pause: halt all CV timers (0% CPU), dismiss transient overlays,
+   * clear badge, and visually hide the Shadow DOM host while preserving host mount,
+   * videoObserver attachment, frozen autoMasks, and CV/manual trackers for frame-0 Wake.
+   */
+  private pauseOverlaySession(): void {
+    this.cvSession.stopTimers();
+    this.clearRebindTimer();
+    this.clearResampleTimers();
+    this.selectionTool.stop();
+    this.guessPicker.close();
+    this.guessPicker.clearGradeOutline();
+    this.host.setElevated(false);
+    this.setPopupHoverHighlight(null);
+    this.maskLayer.setSelectionModeActive(false);
+    this.peekController.reset();
+    this.toast.hide();
+    this.host.setVisible(false);
+    void notifyBackgroundBadge(0);
   }
 
   private suspendActiveOverlay(): void {
@@ -1063,6 +1120,7 @@ export class PlayerController {
     };
     this.cachedChannelRois = null;
     this.bundledPreset = null;
+    this.tabOverride = null;
     this.pendingChannelLoad = false;
     this.storageNotice = null;
     this.masks.resetRouteState();
@@ -1204,7 +1262,7 @@ export class PlayerController {
     if (!container || !container.isConnected) return;
 
     this.host.mount(container);
-    this.host.setVisible(!this.inPip);
+    this.host.setVisible(this.activation.active && !this.inPip);
     this.maskLayer.attachProximityHost(container);
 
     if (this.videoObserver.getVideo() !== video) {
@@ -1273,6 +1331,7 @@ export class PlayerController {
         );
         void this.maybeShowFirstRunToast();
       } else {
+        this.clearResampleTimers();
         this.peekController.reset();
         this.guessPicker.close();
       }
@@ -1308,6 +1367,7 @@ export class PlayerController {
       this.scheduleSettleResample();
       void this.maybeShowFirstRunToast();
     } else {
+      this.clearResampleTimers();
       this.peekController.reset();
       this.guessPicker.close();
     }
@@ -1466,7 +1526,7 @@ export class PlayerController {
       this.toast.hide();
       this.host.setVisible(false);
     } else {
-      this.host.setVisible(true);
+      this.host.setVisible(this.activation.active);
       this.videoObserver.scheduleGeometryUpdate();
       if (this.activation.active && this.getRenderedMasks().length > 0) {
         this.maskLayer.refreshFills(() => this.captureCurrentVideoFrame(), true);
@@ -1708,8 +1768,11 @@ export class PlayerController {
     }
 
     const autoDetectActive = this.isAutoDetectEffective();
+    const preserveFrozenAuto = this.isPausedSessionWithFrozenAuto();
     const isVerifiedVisible = (id: string) => this.cvSession.isVerifiedManualVisible(id);
-    const summaries = this.masks.buildMaskSummaries(autoDetectActive, isVerifiedVisible);
+    const summaries = this.masks.buildMaskSummaries(autoDetectActive, isVerifiedVisible, {
+      preserveFrozenAuto,
+    });
     const autoMaskCount = summaries.filter((s) => s.scope === "auto").length;
     const sessionMaskCount = summaries.filter((s) => s.scope === "session").length;
 
@@ -1732,7 +1795,7 @@ export class PlayerController {
               this.currentChannel.channelId,
             )
           : null,
-      tabOverride: this.getCurrentTabOverride(),
+      tabOverride: this.tabOverride,
       matchReason: this.activation.match.reason,
       masks: summaries,
       maskCount: summaries.length,
@@ -1752,6 +1815,7 @@ export class PlayerController {
         channelId: this.currentChannel?.channelId ?? null,
         channelDisplayName: this.currentChannel?.displayName ?? null,
         autoDetectEffective: autoDetectActive,
+        preserveFrozenAuto,
         isVerifiedVisible,
       }),
     };

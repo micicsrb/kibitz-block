@@ -6,7 +6,8 @@
  * ZERO browser, WebExtension, DOM, or Node imports permitted in src/core/.
  */
 
-import { clamp } from "../geometry/content-rect.js";
+import { clamp, normalizeRect, round4 } from "../geometry/content-rect.js";
+import type { NormalizedRect } from "../types.js";
 import type { GrayFrame } from "./features.js";
 
 /** Side of the eval bar where the adjacent 8x8 chessboard sits. */
@@ -20,9 +21,7 @@ export interface BarPixelSpan {
   readonly y1: number;
 }
 
-/** Verified adjacent 8x8 chessboard geometry and confidence metrics. */
-export interface AdjacentBoardMatch {
-  readonly detected: boolean;
+interface AdjacentBoardMatchBase {
   readonly side: BoardSide;
   readonly score: number;
   /** Gap in pixels between the bar's board-facing edge and the board's nearest square edge. */
@@ -50,6 +49,57 @@ export interface AdjacentBoardMatch {
   readonly adjacentFileAlternation: number;
   /** Mean RGB color separation between light and dark square prototypes. */
   readonly squareColorSeparation: number;
+}
+
+/** Verified adjacent 8x8 chessboard geometry and confidence metrics. */
+export type AdjacentBoardMatch =
+  | (AdjacentBoardMatchBase & {
+      readonly detected: true;
+      /** Sub-pixel normalized board rectangle `[0, 1]` derived from exact half-open consensus bounds. */
+      readonly boardRect: NormalizedRect;
+    })
+  | (AdjacentBoardMatchBase & {
+      readonly detected: false;
+      readonly boardRect?: undefined;
+    });
+
+function computeNormalizedBoardRect(
+  leftExact: number,
+  topExact: number,
+  rightExact: number,
+  bottomExact: number,
+  frameWidth: number,
+  frameHeight: number,
+): NormalizedRect | null {
+  if (
+    !Number.isFinite(leftExact) ||
+    !Number.isFinite(topExact) ||
+    !Number.isFinite(rightExact) ||
+    !Number.isFinite(bottomExact) ||
+    frameWidth <= 0 ||
+    frameHeight <= 0
+  ) {
+    return null;
+  }
+
+  const x1 = clamp(leftExact / frameWidth, 0, 1);
+  const y1 = clamp(topExact / frameHeight, 0, 1);
+  const x2 = clamp(rightExact / frameWidth, 0, 1);
+  const y2 = clamp(bottomExact / frameHeight, 0, 1);
+  if (x2 <= x1 || y2 <= y1) {
+    return null;
+  }
+
+  const nx1 = round4(x1);
+  const ny1 = round4(y1);
+  const nx2 = round4(x2);
+  const ny2 = round4(y2);
+  return normalizeRect({
+    x: nx1,
+    y: ny1,
+    w: round4(nx2 - nx1),
+    h: round4(ny2 - ny1),
+  });
 }
 
 // Reusable scratch buffers (safe in single-threaded JS; zero per-evaluation heap allocation).
@@ -907,9 +957,16 @@ export function verifyAdjacentChessboard(
   const boardX1 = clamp(Math.round(exactRight) - 1, boardX0, gray.width - 1);
   const boardY0 = clamp(Math.round(exactTop), 0, gray.height - 1);
   const boardY1 = clamp(Math.round(exactBottom) - 1, boardY0, gray.height - 1);
+  const boardRect = computeNormalizedBoardRect(
+    exactLeft,
+    exactTop,
+    exactRight,
+    exactBottom,
+    gray.width,
+    gray.height,
+  );
 
-  return {
-    detected: bestEval.score >= 0.68,
+  const baseMatch: AdjacentBoardMatchBase = {
     side,
     score: bestEval.score,
     gapPx: refinedGap,
@@ -926,5 +983,18 @@ export function verifyAdjacentChessboard(
     horizontalAlternation: bestEval.horizontalAlternation,
     adjacentFileAlternation: bestEval.adjacentFileAlternation,
     squareColorSeparation: bestEval.squareColorSeparation,
+  };
+
+  if (bestEval.score >= 0.68 && boardRect !== null) {
+    return {
+      ...baseMatch,
+      detected: true,
+      boardRect,
+    };
+  }
+
+  return {
+    ...baseMatch,
+    detected: false,
   };
 }

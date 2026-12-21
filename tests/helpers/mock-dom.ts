@@ -108,6 +108,7 @@ export class FakeElement {
 
   appendChild(child: FakeElement): FakeElement {
     child.parentElement = this;
+    child.isConnected = this.isConnected;
     this.children.push(child);
     return child;
   }
@@ -123,6 +124,7 @@ export class FakeElement {
       this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
       this.parentElement = null;
     }
+    this.isConnected = false;
   }
 
   contains(target: unknown): boolean {
@@ -282,6 +284,7 @@ export function installMockDom(
     Node: g.Node,
     Element: g.Element,
     HTMLElement: g.HTMLElement,
+    HTMLStyleElement: g.HTMLStyleElement,
     HTMLVideoElement: g.HTMLVideoElement,
     ResizeObserver: g.ResizeObserver,
     MutationObserver: g.MutationObserver,
@@ -340,6 +343,7 @@ export function installMockDom(
   g.Node = FakeElement;
   g.Element = FakeElement;
   g.HTMLElement = FakeElement;
+  g.HTMLStyleElement = FakeElement;
   g.HTMLVideoElement = FakeElement;
   g.ResizeObserver = class {
     observe(): void {}
@@ -423,6 +427,7 @@ export function installMockDom(
       g.Node = saved.Node;
       g.Element = saved.Element;
       g.HTMLElement = saved.HTMLElement;
+      g.HTMLStyleElement = saved.HTMLStyleElement;
       g.HTMLVideoElement = saved.HTMLVideoElement;
       g.ResizeObserver = saved.ResizeObserver;
       g.MutationObserver = saved.MutationObserver;

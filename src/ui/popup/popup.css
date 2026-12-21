@@ -448,6 +448,16 @@ body {
   background: var(--kb-surface-hover);
 }
 
+.kb-btn--wake {
+  border-color: transparent;
+  background: var(--kb-accent);
+  color: #ffffff;
+}
+
+.kb-btn--wake:not(:disabled):hover {
+  background: var(--kb-accent-hover);
+}
+
 .kb-mask-list {
   list-style: none;
   margin: 0;
@@ -480,6 +490,14 @@ body {
 
 .kb-mask-item--hidden {
   opacity: 0.52;
+}
+
+.kb-mask-item--paused {
+  opacity: 0.48;
+}
+
+.kb-mask-item--paused:hover {
+  border-color: var(--kb-border-subtle);
 }
 
 .kb-mask-select {
@@ -568,6 +586,12 @@ body {
   font-size: 13px;
   line-height: 1;
   cursor: pointer;
+}
+
+.kb-mask-action:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  pointer-events: none;
 }
 
 .kb-mask-action--eye:hover {

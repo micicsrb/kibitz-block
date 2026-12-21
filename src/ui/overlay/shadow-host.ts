@@ -764,7 +764,7 @@ export class ShadowOverlayHost {
   }
 
   isMounted(): boolean {
-    return this.hostElement.isConnected;
+    return this.mountedParent !== null && this.hostElement.isConnected;
   }
 
   getMountedParent(): HTMLElement | null {
@@ -773,6 +773,10 @@ export class ShadowOverlayHost {
 
   setVisible(visible: boolean): void {
     this.hostElement.style.display = visible ? "block" : "none";
+  }
+
+  isVisible(): boolean {
+    return this.hostElement.style.display !== "none";
   }
 
   setSelectionActive(active: boolean): void {

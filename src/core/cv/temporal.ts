@@ -27,6 +27,15 @@ export interface TrackedEvalBar {
   readonly confidence: number;
   readonly lockedTicks: number;
   readonly missedTicks: number;
+  readonly boardRect?: NormalizedRect;
+}
+
+/** Options for selecting the primary board rectangle across locked tracks. */
+export interface SelectPrimaryBoardOptions {
+  /** Minimum area ratio (`candidateArea / currentArea`) required to switch away from `previousPrimary` (default 1.15). */
+  readonly switchAreaRatio?: number;
+  /** Minimum IoU to associate a locked track's `boardRect` with `previousPrimary` (default 0.50). */
+  readonly matchIouThreshold?: number;
 }
 
 /** Configuration for `TemporalEvalTracker`. */
@@ -79,6 +88,7 @@ interface InternalTrack {
   id: string;
   state: "candidate" | "locked" | "hidden";
   rect: NormalizedRect;
+  boardRect?: NormalizedRect;
   boardSide: BoardSide;
   kind: EvalBarKind;
   confidence: number;
@@ -87,6 +97,86 @@ interface InternalTrack {
   missedTicks: number;
   hiddenTicks: number;
   relockHits: number;
+}
+
+function sanitizeBoardRect(rect: NormalizedRect | undefined): NormalizedRect | undefined {
+  if (!rect) return undefined;
+  return normalizeRect(rect) ?? undefined;
+}
+
+/**
+ * Select the primary chessboard rectangle across active locked tracks:
+ * - Picks the largest locked/visible `boardRect` by area.
+ * - Applies area hysteresis (default `switchAreaRatio = 1.15`): if a locked track matches
+ *   `previousPrimary` (`IoU >= matchIouThreshold`, default 0.50), keeps tracking that board
+ *   unless another locked board's area exceeds it by at least `switchAreaRatio`.
+ * - Returns `null` immediately when no locked track carries a valid `boardRect`.
+ */
+export function selectPrimaryBoardRect(
+  tracks: readonly TrackedEvalBar[],
+  previousPrimary: NormalizedRect | null,
+  options?: SelectPrimaryBoardOptions,
+): NormalizedRect | null {
+  const candidates: Array<{ rect: NormalizedRect; area: number; confidence: number }> = [];
+  for (const track of tracks) {
+    const normalized = sanitizeBoardRect(track.boardRect);
+    if (!normalized) continue;
+    candidates.push({
+      rect: normalized,
+      area: normalized.w * normalized.h,
+      confidence: track.confidence,
+    });
+  }
+
+  if (candidates.length === 0) {
+    return null;
+  }
+
+  let largest = candidates[0]!;
+  for (let i = 1; i < candidates.length; i++) {
+    const cand = candidates[i]!;
+    if (
+      cand.area > largest.area + 1e-9 ||
+      (Math.abs(cand.area - largest.area) <= 1e-9 && cand.confidence > largest.confidence)
+    ) {
+      largest = cand;
+    }
+  }
+
+  const prevNorm = previousPrimary ? normalizeRect(previousPrimary) : null;
+  if (!prevNorm) {
+    return largest.rect;
+  }
+
+  const matchIouThreshold = clamp(options?.matchIouThreshold ?? 0.5, 0.1, 0.99);
+  const rawSwitchRatio = options?.switchAreaRatio;
+  const switchAreaRatio =
+    typeof rawSwitchRatio === "number" && Number.isFinite(rawSwitchRatio)
+      ? Math.max(1, rawSwitchRatio)
+      : 1.15;
+
+  let matchedCurrent: { rect: NormalizedRect; area: number; confidence: number } | null = null;
+  let bestIou = 0;
+  for (const cand of candidates) {
+    const iou = computeRectIou(cand.rect, prevNorm);
+    if (iou >= matchIouThreshold && iou > bestIou) {
+      bestIou = iou;
+      matchedCurrent = cand;
+    }
+  }
+
+  if (!matchedCurrent) {
+    return largest.rect;
+  }
+
+  if (
+    largest !== matchedCurrent &&
+    largest.area >= matchedCurrent.area * switchAreaRatio - 1e-9
+  ) {
+    return largest.rect;
+  }
+
+  return matchedCurrent.rect;
 }
 
 function maxEdgeDelta(a: NormalizedRect, b: NormalizedRect): number {
@@ -228,11 +318,20 @@ export class TemporalEvalTracker {
 
       if (track.state === "locked") {
         track.rect = snapRectWithDeadband(track.rect, det.rect, this.jitterDeadbandNorm);
+        const nextBoardRect = sanitizeBoardRect(det.boardRect);
+        if (nextBoardRect) {
+          track.boardRect = track.boardRect
+            ? snapRectWithDeadband(track.boardRect, nextBoardRect, this.jitterDeadbandNorm)
+            : nextBoardRect;
+        } else {
+          track.boardRect = undefined;
+        }
         track.lockedTicks += 1;
       } else if (track.state === "hidden") {
         track.relockHits += 1;
         // Snap immediately to the latest verified box on re-lock (no slow crawl).
         track.rect = normalizeRect(det.rect) ?? track.rect;
+        track.boardRect = sanitizeBoardRect(det.boardRect);
         if (track.relockHits >= this.relockTicks) {
           track.state = "locked";
           track.hiddenTicks = 0;
@@ -243,6 +342,7 @@ export class TemporalEvalTracker {
         // Candidate track accumulating consecutive confirmations: snap directly to latest box.
         track.hits += 1;
         track.rect = normalizeRect(det.rect) ?? track.rect;
+        track.boardRect = sanitizeBoardRect(det.boardRect);
         if (immediateLock || det.trusted || track.hits >= this.lockTicks) {
           track.state = "locked";
           track.lockedTicks = 1;
@@ -315,6 +415,7 @@ export class TemporalEvalTracker {
         track.missedTicks += 1;
         if (immediateHide || track.missedTicks >= this.hideAfterMissedTicks) {
           track.state = "hidden";
+          track.boardRect = undefined;
           track.hiddenTicks = 1;
           track.relockHits = 0;
         }
@@ -323,6 +424,7 @@ export class TemporalEvalTracker {
       }
 
       // Hidden track awaiting return from camera cut.
+      track.boardRect = undefined;
       track.hiddenTicks += 1;
       track.relockHits = 0;
       if (track.hiddenTicks <= this.rememberHiddenTicks) {
@@ -361,6 +463,7 @@ export class TemporalEvalTracker {
         id: `t${this.nextTrackId++}`,
         state: shouldLockNow ? "locked" : "candidate",
         rect: det.rect,
+        boardRect: sanitizeBoardRect(det.boardRect),
         boardSide: det.boardSide,
         kind: det.kind,
         confidence: det.confidence,
@@ -424,6 +527,7 @@ export class TemporalEvalTracker {
           confidence: track.confidence,
           lockedTicks: track.lockedTicks,
           missedTicks: track.missedTicks,
+          ...(track.boardRect ? { boardRect: track.boardRect } : {}),
         });
       } else if (track.state === "candidate") {
         candidateCount += 1;

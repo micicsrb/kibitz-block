@@ -266,4 +266,45 @@ describe("verifyEvalRoi", () => {
     expect(res.refinedRect!.y).toBeGreaterThanOrEqual(gtMini.y - 0.015);
     expect(computeRectIou(res.refinedRect!, gtMini)).toBeGreaterThanOrEqual(0.75);
   });
+
+  it("populates tight sub-pixel boardRect on verified ROIs and omits boardRect on misses", () => {
+    const frame = createFrame(480, 270, [24, 26, 32]);
+    const boardX = 128;
+    const boardY = 28;
+    const boardSize = 208;
+    drawChessboard(frame, {
+      x: boardX,
+      y: boardY,
+      size: boardSize,
+      lightSquare: [238, 238, 210],
+      darkSquare: [118, 150, 86],
+      withPieces: true,
+    });
+    const gtBar = drawEvalBar(frame, {
+      x: boardX - 10,
+      y: boardY,
+      width: 10,
+      height: boardSize,
+      topColor: [64, 61, 57],
+      bottomColor: [255, 255, 255],
+      splitFrac: 0.46,
+    });
+    const gtBoard = {
+      x: Number((boardX / frame.width).toFixed(4)),
+      y: Number((boardY / frame.height).toFixed(4)),
+      w: Number((boardSize / frame.width).toFixed(4)),
+      h: Number((boardSize / frame.height).toFixed(4)),
+    };
+
+    const hit = verifyEvalRoi(frame, gtBar, "right");
+    expect(hit.present).toBe(true);
+    expect(hit.boardRect).toBeDefined();
+    expect(computeRectIou(hit.boardRect!, gtBoard)).toBeGreaterThanOrEqual(0.98);
+    expect(Math.abs(hit.boardRect!.x - gtBoard.x)).toBeLessThanOrEqual(0.0015);
+    expect(Math.abs(hit.boardRect!.y - gtBoard.y)).toBeLessThanOrEqual(0.0025);
+
+    const miss = verifyEvalRoi(frame, { x: 0.02, y: 0.1, w: 0.02, h: 0.75 }, "right");
+    expect(miss.present).toBe(false);
+    expect(miss.boardRect).toBeUndefined();
+  });
 });

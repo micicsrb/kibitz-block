@@ -810,6 +810,103 @@ describe("detectEvalBars (synthetic CV regression suite)", () => {
     expect(Math.max(...dets.map((d) => computeRectIou(d.rect, gtRight)))).toBeGreaterThanOrEqual(0.85);
   });
 
+  it("exposes tight sub-pixel normalized boardRect adjacent to the eval bar for both right-side and left-side boards", () => {
+    // 1. Right-side board (bar on left of board)
+    const rightFrame = createFrame(480, 270, [22, 24, 30]);
+    const rBoardX = 112;
+    const rBoardY = 22;
+    const rBoardSize = 224;
+    drawChessboard(rightFrame, {
+      x: rBoardX,
+      y: rBoardY,
+      size: rBoardSize,
+      lightSquare: [238, 238, 210],
+      darkSquare: [118, 150, 86],
+      withPieces: true,
+    });
+    const rBarGt = drawEvalBar(rightFrame, {
+      x: 96,
+      y: rBoardY,
+      width: 10,
+      height: rBoardSize,
+      topColor: [64, 61, 57],
+      bottomColor: [255, 255, 255],
+      splitFrac: 0.44,
+      scoreTextAt: "bottom",
+    });
+
+    const rDets = detectEvalBars(rightFrame);
+    expect(rDets).toHaveLength(1);
+    const rDet = rDets[0]!;
+    expect(rDet.boardSide).toBe("right");
+    expect(computeRectIou(rDet.rect, rBarGt)).toBeGreaterThanOrEqual(0.85);
+    expect(rDet.boardRect).toBeDefined();
+
+    const rBoardGt = {
+      x: Number((rBoardX / rightFrame.width).toFixed(4)),
+      y: Number((rBoardY / rightFrame.height).toFixed(4)),
+      w: Number((rBoardSize / rightFrame.width).toFixed(4)),
+      h: Number((rBoardSize / rightFrame.height).toFixed(4)),
+    };
+    const rBoard = rDet.boardRect!;
+    expect(rBoard.x).toBeGreaterThanOrEqual(0);
+    expect(rBoard.y).toBeGreaterThanOrEqual(0);
+    expect(rBoard.w).toBeGreaterThan(0);
+    expect(rBoard.h).toBeGreaterThan(0);
+    expect(rBoard.x + rBoard.w).toBeLessThanOrEqual(1);
+    expect(rBoard.y + rBoard.h).toBeLessThanOrEqual(1);
+    // Sub-pixel tolerance (< 0.5 px at 480x270: ~0.0011 norm in x, ~0.0019 norm in y).
+    expect(Math.abs(rBoard.x - rBoardGt.x)).toBeLessThanOrEqual(0.0015);
+    expect(Math.abs(rBoard.y - rBoardGt.y)).toBeLessThanOrEqual(0.0025);
+    expect(Math.abs(rBoard.w - rBoardGt.w)).toBeLessThanOrEqual(0.0025);
+    expect(Math.abs(rBoard.h - rBoardGt.h)).toBeLessThanOrEqual(0.003);
+    expect(computeRectIou(rBoard, rBoardGt)).toBeGreaterThanOrEqual(0.98);
+    // Board sits strictly to the right of the eval bar.
+    expect(rBoard.x).toBeGreaterThanOrEqual(rDet.rect.x + rDet.rect.w - 0.002);
+
+    // 2. Left-side board (Lichess style: bar flush on right of board)
+    const leftFrame = createFrame(480, 270, [22, 21, 18]);
+    const lBoardX = 110;
+    const lBoardY = 26;
+    const lBoardSize = 216;
+    drawChessboard(leftFrame, {
+      x: lBoardX,
+      y: lBoardY,
+      size: lBoardSize,
+      lightSquare: [240, 217, 181],
+      darkSquare: [181, 136, 99],
+      withPieces: true,
+    });
+    const lBarGt = drawEvalBar(leftFrame, {
+      x: lBoardX + lBoardSize,
+      y: lBoardY,
+      width: 8,
+      height: lBoardSize,
+      topColor: [98, 96, 93],
+      bottomColor: [158, 158, 156],
+      splitFrac: 0.52,
+      insetShadowDelta: 34,
+    });
+
+    const lDets = detectEvalBars(leftFrame);
+    expect(lDets).toHaveLength(1);
+    const lDet = lDets[0]!;
+    expect(lDet.boardSide).toBe("left");
+    expect(computeRectIou(lDet.rect, lBarGt)).toBeGreaterThanOrEqual(0.80);
+    expect(lDet.boardRect).toBeDefined();
+
+    const lBoardGt = {
+      x: Number((lBoardX / leftFrame.width).toFixed(4)),
+      y: Number((lBoardY / leftFrame.height).toFixed(4)),
+      w: Number((lBoardSize / leftFrame.width).toFixed(4)),
+      h: Number((lBoardSize / leftFrame.height).toFixed(4)),
+    };
+    const lBoard = lDet.boardRect!;
+    expect(computeRectIou(lBoard, lBoardGt)).toBeGreaterThanOrEqual(0.98);
+    // Board sits adjacent to the left edge of the eval bar.
+    expect(Math.abs(lBoard.x + lBoard.w - lDet.rect.x)).toBeLessThanOrEqual(0.003);
+  });
+
   it("handles degenerate or tiny frame buffers safely", () => {
     expect(detectEvalBars({ data: new Uint8ClampedArray(16), width: 2, height: 2 })).toEqual([]);
     expect(detectEvalBars({ data: new Uint8ClampedArray(0), width: 480, height: 270 })).toEqual([]);

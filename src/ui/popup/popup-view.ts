@@ -317,19 +317,23 @@ export async function initPopupView(): Promise<void> {
     index: number,
     canRedraw: boolean,
     canvasReadback: CanvasProbeStatus,
+    isPaused: boolean,
   ): HTMLLIElement => {
     const li = document.createElement("li");
     const isAuto = mask.scope === "auto";
     const isHidden = Boolean(mask.hidden);
     const degradedReason = getDegradedReadbackReason(canvasReadback);
     const canvasDegraded = degradedReason !== null;
-    li.className = isHidden ? "kb-mask-item kb-mask-item--hidden" : "kb-mask-item";
+    const itemClasses = ["kb-mask-item"];
+    if (isHidden) itemClasses.push("kb-mask-item--hidden");
+    if (isPaused) itemClasses.push("kb-mask-item--paused");
+    li.className = itemClasses.join(" ");
 
     li.addEventListener("mouseenter", () => {
-      setHoveredMaskHighlight(isHidden ? null : mask.id);
+      setHoveredMaskHighlight(isHidden || isPaused ? null : mask.id);
     });
     li.addEventListener("focusin", () => {
-      setHoveredMaskHighlight(isHidden ? null : mask.id);
+      setHoveredMaskHighlight(isHidden || isPaused ? null : mask.id);
     });
 
     const roleSelect = document.createElement("select");
@@ -345,9 +349,9 @@ export async function initPopupView(): Promise<void> {
       roleSelect.appendChild(option);
     }
     roleSelect.value = toUiRoleValue(mask.role);
-    if (isAuto) {
+    if (isAuto || isPaused) {
       roleSelect.disabled = true;
-      roleSelect.title = "Auto-detected eval mask";
+      roleSelect.title = isPaused ? "Paused for this video" : "Auto-detected eval mask";
     }
 
     const styleSelect = document.createElement("select");
@@ -383,7 +387,10 @@ export async function initPopupView(): Promise<void> {
         matchOption.title = degradedReason;
       }
     }
-    if (degradedReason) {
+    if (isPaused) {
+      styleSelect.disabled = true;
+      styleSelect.title = "Paused for this video";
+    } else if (degradedReason) {
       styleSelect.title = `Match ${degradedReason.toLowerCase()}`;
     }
     if (blurOption) {
@@ -417,6 +424,7 @@ export async function initPopupView(): Promise<void> {
     let persistedFill: FillChoice = savedInitialFill;
 
     roleSelect.addEventListener("change", () => {
+      if (isPaused) return;
       const nextRole = roleSelect.value as MaskRole;
       activeRole = nextRole;
       const nextFill: FillChoice =
@@ -437,6 +445,7 @@ export async function initPopupView(): Promise<void> {
     });
 
     styleSelect.addEventListener("change", () => {
+      if (isPaused) return;
       // Preserve legacy role: "custom" when only changing fill style.
       const nextFill = styleSelect.value as FillChoice;
       if (canvasDegraded && nextFill === "auto") {
@@ -467,8 +476,9 @@ export async function initPopupView(): Promise<void> {
     const eyeBtn = document.createElement("button");
     eyeBtn.type = "button";
     eyeBtn.className = "kb-mask-action kb-mask-action--eye";
+    eyeBtn.disabled = isPaused;
     eyeBtn.setAttribute("aria-pressed", isHidden ? "true" : "false");
-    eyeBtn.title = isHidden ? "Show mask" : "Hide mask";
+    eyeBtn.title = isPaused ? "Resume KibitzBlock to toggle mask" : isHidden ? "Show mask" : "Hide mask";
     eyeBtn.setAttribute(
       "aria-label",
       isHidden
@@ -477,6 +487,7 @@ export async function initPopupView(): Promise<void> {
     );
     eyeBtn.appendChild(createEyeIconSvg(isHidden));
     eyeBtn.addEventListener("click", async () => {
+      if (isPaused) return;
       eyeBtn.disabled = true;
       const nextHidden = !isHidden;
       if (nextHidden) {
@@ -509,15 +520,15 @@ export async function initPopupView(): Promise<void> {
     const redrawBtn = document.createElement("button");
     redrawBtn.type = "button";
     redrawBtn.className = "kb-mask-action kb-mask-action--redraw";
-    redrawBtn.disabled = !canRedraw;
-    redrawBtn.title = "Redraw";
+    redrawBtn.disabled = !canRedraw || isPaused;
+    redrawBtn.title = isPaused ? "Resume KibitzBlock to redraw mask" : "Redraw";
     redrawBtn.setAttribute(
       "aria-label",
       `Redraw ${roleDisplayName(mask.role)} mask ${index + 1}`,
     );
     redrawBtn.appendChild(createRedrawIconSvg());
     redrawBtn.addEventListener("click", async () => {
-      if (!canRedraw) return;
+      if (!canRedraw || isPaused) return;
       setHoveredMaskHighlight(null);
       const chosenRole = activeRole;
       const chosenFill = styleSelect.value as FillChoice;
@@ -544,10 +555,12 @@ export async function initPopupView(): Promise<void> {
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "kb-mask-action kb-mask-action--del";
+    delBtn.disabled = isPaused;
     delBtn.textContent = "×";
-    delBtn.title = "Delete mask";
+    delBtn.title = isPaused ? "Resume KibitzBlock to delete mask" : "Delete mask";
     delBtn.setAttribute("aria-label", `Delete ${roleDisplayName(mask.role)} mask ${index + 1}`);
     delBtn.addEventListener("click", async () => {
+      if (isPaused) return;
       delBtn.disabled = true;
       setHoveredMaskHighlight(null);
       armMutationFollowUp();
@@ -586,6 +599,7 @@ export async function initPopupView(): Promise<void> {
   const renderMaskList = (status: PageStatus, showList: boolean): void => {
     clearConfirm.reset();
     maskListEl.textContent = "";
+    const isPaused = status.state === "paused";
     const hasMasks = showList && status.masks.length > 0;
     const manualMaskCount = showList
       ? status.masks.filter((mask) => mask.scope !== "auto").length
@@ -601,19 +615,32 @@ export async function initPopupView(): Promise<void> {
       return;
     }
 
-    const canRedraw = status.state !== "pip_paused" && status.state !== "excluded_shorts";
+    if (isPaused) {
+      setHoveredMaskHighlight(null);
+    }
+
+    const canRedraw =
+      !isPaused && status.state !== "pip_paused" && status.state !== "excluded_shorts";
     status.masks.forEach((mask, index) => {
-      maskListEl.appendChild(createMaskRow(mask, index, canRedraw, status.canvasReadback));
+      maskListEl.appendChild(
+        createMaskRow(mask, index, canRedraw, status.canvasReadback, isPaused),
+      );
     });
 
     copyShareBtn.disabled = !status.shareCode;
     const hasManualMasks = manualMaskCount > 0;
-    clearMasksBtn.disabled = !hasManualMasks;
-    clearMasksBtn.title = hasManualMasks ? "Clear manual masks" : "No manual masks to clear";
-    clearMasksBtn.setAttribute(
-      "aria-label",
-      hasManualMasks ? "Clear manual masks" : "No manual masks to clear",
-    );
+    if (isPaused) {
+      clearMasksBtn.disabled = true;
+      clearMasksBtn.title = "Resume KibitzBlock to clear masks";
+      clearMasksBtn.setAttribute("aria-label", "Clear manual masks (disabled while paused)");
+    } else {
+      clearMasksBtn.disabled = !hasManualMasks;
+      clearMasksBtn.title = hasManualMasks ? "Clear manual masks" : "No manual masks to clear";
+      clearMasksBtn.setAttribute(
+        "aria-label",
+        hasManualMasks ? "Clear manual masks" : "No manual masks to clear",
+      );
+    }
   };
 
   const syncChannelRuleControl = (status: PageStatus | null): void => {
@@ -741,7 +768,9 @@ export async function initPopupView(): Promise<void> {
       channelEl.textContent = "YouTube Shorts";
       summaryEl.textContent = "Masks are disabled on Shorts.";
       toggleActiveBtn.hidden = true;
+      toggleActiveBtn.classList.remove("kb-btn--wake");
       newMaskBtn.disabled = true;
+      newMaskBtn.title = "";
       newMaskBtn.textContent = "+ Add Mask";
       renderMaskList(status, false);
       return;
@@ -754,7 +783,9 @@ export async function initPopupView(): Promise<void> {
       channelEl.textContent = status.platform === "twitch" ? "No live player" : "No video player";
       summaryEl.textContent = "Open a video or stream to add masks.";
       toggleActiveBtn.hidden = true;
+      toggleActiveBtn.classList.remove("kb-btn--wake");
       newMaskBtn.disabled = true;
+      newMaskBtn.title = "";
       newMaskBtn.textContent = "+ Add Mask";
       renderMaskList(status, false);
       return;
@@ -767,7 +798,9 @@ export async function initPopupView(): Promise<void> {
       channelEl.textContent = status.channelId ?? "Picture-in-Picture";
       summaryEl.textContent = "Masks pause during Picture-in-Picture.";
       toggleActiveBtn.hidden = true;
+      toggleActiveBtn.classList.remove("kb-btn--wake");
       newMaskBtn.disabled = true;
+      newMaskBtn.title = "";
       newMaskBtn.textContent = "+ Add Mask";
       renderMaskList(status, true);
       return;
@@ -800,9 +833,12 @@ export async function initPopupView(): Promise<void> {
           : "Non-chess video · Smart Auto";
       }
       toggleActiveBtn.hidden = false;
+      toggleActiveBtn.disabled = false;
+      toggleActiveBtn.classList.add("kb-btn--wake");
       toggleActiveBtn.textContent = "Wake";
       toggleActiveBtn.setAttribute("aria-label", "Wake KibitzBlock on this video");
       newMaskBtn.disabled = false;
+      newMaskBtn.title = "";
       newMaskBtn.textContent = "+ Add Mask";
       renderMaskList(status, false);
       return;
@@ -816,12 +852,24 @@ export async function initPopupView(): Promise<void> {
         status.settings.enabled ? "Paused" : "Disabled",
       );
       summaryEl.textContent = status.settings.enabled
-        ? "Paused on this channel."
+        ? status.platform === "twitch"
+          ? "Paused for this stream."
+          : "Paused for this video."
         : "Disabled in Options.";
       toggleActiveBtn.hidden = false;
+      toggleActiveBtn.disabled = false;
+      toggleActiveBtn.classList.add("kb-btn--wake");
       toggleActiveBtn.textContent = "Wake";
-      toggleActiveBtn.setAttribute("aria-label", "Resume KibitzBlock on this channel");
-      newMaskBtn.disabled = false;
+      toggleActiveBtn.setAttribute(
+        "aria-label",
+        status.platform === "twitch"
+          ? "Resume KibitzBlock for this stream"
+          : "Resume KibitzBlock for this video",
+      );
+      newMaskBtn.disabled = true;
+      newMaskBtn.title = status.settings.enabled
+        ? "Resume KibitzBlock to add masks"
+        : "Enable KibitzBlock to add masks";
       newMaskBtn.textContent = "+ Add Mask";
       renderMaskList(status, true);
       return;
@@ -832,8 +880,15 @@ export async function initPopupView(): Promise<void> {
     setStatusDot("active", "Active");
 
     toggleActiveBtn.hidden = false;
+    toggleActiveBtn.disabled = false;
+    toggleActiveBtn.classList.remove("kb-btn--wake");
     toggleActiveBtn.textContent = "Pause";
-    toggleActiveBtn.setAttribute("aria-label", "Pause KibitzBlock on this channel");
+    toggleActiveBtn.setAttribute(
+      "aria-label",
+      status.platform === "twitch"
+        ? "Pause KibitzBlock for this stream"
+        : "Pause KibitzBlock for this video",
+    );
 
     const modeHint =
       status.tabOverride === "active" && status.channelRule === "block"
@@ -864,6 +919,7 @@ export async function initPopupView(): Promise<void> {
     }
 
     newMaskBtn.disabled = false;
+    newMaskBtn.title = "";
     newMaskBtn.textContent = status.selecting ? "Cancel" : "+ Add Mask";
     newMaskBtn.setAttribute(
       "aria-label",
@@ -914,7 +970,7 @@ export async function initPopupView(): Promise<void> {
   });
 
   newMaskBtn.addEventListener("click", async () => {
-    if (!currentStatus) return;
+    if (!currentStatus || newMaskBtn.disabled) return;
     setHoveredMaskHighlight(null);
     if (currentStatus.selecting) {
       await sendMessageToActiveTab({ type: "KB_CANCEL_SELECTION" });

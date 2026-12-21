@@ -78,6 +78,7 @@ export interface ShareCodeExportOptions {
   channelId: string | null;
   channelDisplayName: string | null;
   autoDetectEffective: boolean;
+  preserveFrozenAuto?: boolean;
   isVerifiedVisible: (maskId: string) => boolean;
 }
 
@@ -281,12 +282,15 @@ export class MaskLayoutState {
   /**
    * Deduplicate tracked auto masks strictly against currently active, visible manual masks
    * (never against hidden manual masks or unverified manual eval masks).
+   * Preserves frozen auto masks during a non-destructive Pause when `preserveFrozenAuto` is true.
    */
   getTrackedAutoMasks(
     visibleManualMasks: readonly MaskDefinition[],
     autoDetectEffective: boolean,
+    options?: { preserveFrozenAuto?: boolean },
   ): MaskDefinition[] {
-    if (!autoDetectEffective || this.autoMasks.length === 0) {
+    const allowAuto = autoDetectEffective || Boolean(options?.preserveFrozenAuto);
+    if (!allowAuto || this.autoMasks.length === 0) {
       return [];
     }
     return filterOverlappingAutoMasks(
@@ -299,8 +303,9 @@ export class MaskLayoutState {
   getVisibleAutoMasks(
     visibleManualMasks: readonly MaskDefinition[],
     autoDetectEffective: boolean,
+    options?: { preserveFrozenAuto?: boolean },
   ): MaskDefinition[] {
-    return this.getTrackedAutoMasks(visibleManualMasks, autoDetectEffective).filter(
+    return this.getTrackedAutoMasks(visibleManualMasks, autoDetectEffective, options).filter(
       (mask) => !this.isAutoMaskMuted(mask),
     );
   }
@@ -323,7 +328,9 @@ export class MaskLayoutState {
   buildMaskSummaries(
     autoDetectEffective: boolean,
     isVerifiedVisible: (maskId: string) => boolean,
+    options?: { preserveFrozenAuto?: boolean },
   ): MaskSummary[] {
+    const preserveFrozenAuto = Boolean(options?.preserveFrozenAuto);
     const summaries: MaskSummary[] = [];
     const manual = this.getAllManualMasks();
     for (const item of manual) {
@@ -341,10 +348,12 @@ export class MaskLayoutState {
 
     const visibleManual = this.selectVisibleManualMasks(
       manual,
-      autoDetectEffective,
+      autoDetectEffective || preserveFrozenAuto,
       isVerifiedVisible,
     );
-    const trackedAuto = this.getTrackedAutoMasks(visibleManual, autoDetectEffective);
+    const trackedAuto = this.getTrackedAutoMasks(visibleManual, autoDetectEffective, {
+      preserveFrozenAuto,
+    });
     for (const mask of trackedAuto) {
       summaries.push({
         id: mask.id,
@@ -694,13 +703,16 @@ export class MaskLayoutState {
   }
 
   buildShareCodeForActiveMasks(options: ShareCodeExportOptions): string | null {
+    const preserveFrozenAuto = Boolean(options.preserveFrozenAuto);
     const manualEntries = this.getAllManualMasks();
     const visibleManual = this.selectVisibleManualMasks(
       manualEntries,
-      options.autoDetectEffective,
+      options.autoDetectEffective || preserveFrozenAuto,
       options.isVerifiedVisible,
     );
-    const activeAutoMasks = this.getVisibleAutoMasks(visibleManual, options.autoDetectEffective);
+    const activeAutoMasks = this.getVisibleAutoMasks(visibleManual, options.autoDetectEffective, {
+      preserveFrozenAuto,
+    });
 
     if (manualEntries.length === 0 && activeAutoMasks.length === 0) {
       return null;
