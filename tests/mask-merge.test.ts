@@ -48,6 +48,23 @@ describe("mask-merge & overlap deduplication", () => {
     expect(kept.map((m) => m.id)).toEqual(["auto:t2"]);
   });
 
+  it("does not suppress auto masks when overlapping manual masks are hidden", () => {
+    const hiddenManual: MaskDefinition = {
+      ...makeMask("m1", { x: 0.03, y: 0.11, w: 0.024, h: 0.75 }, "eval"),
+      hidden: true,
+    };
+    const visibleManual = makeMask("m2", { x: 0.785, y: 0.57, w: 0.015, h: 0.29 }, "eval");
+
+    const autoOverHidden = makeMask("auto:t1", { x: 0.032, y: 0.115, w: 0.022, h: 0.74 }, "eval");
+    const autoOverVisible = makeMask("auto:t2", { x: 0.789, y: 0.577, w: 0.008, h: 0.282 }, "eval");
+
+    const kept = filterOverlappingAutoMasks(
+      [hiddenManual, visibleManual],
+      [autoOverHidden, autoOverVisible],
+    );
+    expect(kept.map((m) => m.id)).toEqual(["auto:t1"]);
+  });
+
   it("deduplicates a thin auto bar contained inside a wider manual drag box", () => {
     const wideManual = { x: 0.01, y: 0.05, w: 0.08, h: 0.9 };
     const thinAuto = { x: 0.032, y: 0.115, w: 0.02, h: 0.74 };

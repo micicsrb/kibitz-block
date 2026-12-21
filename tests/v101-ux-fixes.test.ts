@@ -4,478 +4,53 @@
  * 2. Manual drag draws the exact dragged box by default; opt-in Auto-crop HUD pill fits edges.
  * 3. Degraded (tainted / randomized) readback disables pixel-dependent controls without
  *    mutating storage.sync and gracefully falls back Guess-the-Eval peeks to plain peek.
+ * 4. Manual-only Clear & in-memory per-tab Selection HUD preference memory.
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { projectCssBoxToNormalizedRect } from "../src/core/geometry/content-rect.js";
 import {
-  DEFAULT_USER_SETTINGS,
   createCachedRoiKey,
   createChannelPresetKey,
+  DEFAULT_USER_SETTINGS,
 } from "../src/core/presets/schema.js";
 import { snapDragRectToEdges } from "../src/core/sampling/snap-expand.js";
 import type {
   CanvasProbeStatus,
   ChannelPreset,
+  FrameBuffer,
   MaskDefinition,
   PixelRect,
   UserSettings,
 } from "../src/core/types.js";
 import { PlayerController } from "../src/entry/player-controller.js";
-import type { PlatformAdapter } from "../src/platforms/adapter.js";
-import type { ExtensionApi, StorageAreaLike } from "../src/platforms/webext/api.js";
-import type {
-  ContentResponse,
-  MaskSummary,
-  PageStatus,
-  PopupToContentMessage,
-} from "../src/platforms/webext/messaging.js";
+import type { ExtensionApi } from "../src/platforms/webext/api.js";
+import type { ContentResponse, MaskSummary } from "../src/platforms/webext/messaging.js";
 import { SETTINGS_STORAGE_KEY } from "../src/platforms/webext/storage.js";
 import { type SelectionCommit, SelectionTool } from "../src/ui/overlay/selection-tool.js";
 import { initPopupView } from "../src/ui/popup/popup-view.js";
+import {
+  buildSamplePageStatus,
+  createFakeVideo,
+  createMockStorageArea,
+  createSyntheticCanvasFactories,
+  createTestPlatformAdapter,
+  FakeElement,
+  findShadowOverlayRoot,
+  type InstalledMockDom,
+  installMockDom,
+  installMockExtensionApi,
+} from "./helpers/mock-dom.js";
 import { createFrame, drawChessboard, drawEvalBar } from "./helpers/synthetic-chess.js";
-
-type EventFn = (event: unknown) => void;
-
-class FakeClassList {
-  private set = new Set<string>();
-  add(...tokens: string[]): void {
-    for (const t of tokens) if (t) this.set.add(t);
-  }
-  remove(...tokens: string[]): void {
-    for (const t of tokens) this.set.delete(t);
-  }
-  toggle(token: string, force?: boolean): boolean {
-    if (force === undefined) {
-      if (this.set.has(token)) {
-        this.set.delete(token);
-        return false;
-      }
-      this.set.add(token);
-      return true;
-    }
-    if (force) {
-      this.set.add(token);
-      return true;
-    }
-    this.set.delete(token);
-    return false;
-  }
-  contains(token: string): boolean {
-    return this.set.has(token);
-  }
-  setFromString(val: string): void {
-    this.set = new Set(val.split(/\s+/).filter(Boolean));
-  }
-  toString(): string {
-    return Array.from(this.set).join(" ");
-  }
-}
-
-class FakeElement {
-  tagName: string;
-  id = "";
-  type = "";
-  name = "";
-  value = "";
-  href = "";
-  title = "";
-  hidden = false;
-  disabled = false;
-  checked = false;
-  tabIndex = 0;
-  clientWidth = 800;
-  clientHeight = 450;
-  offsetWidth = 240;
-  offsetHeight = 34;
-  dataset: Record<string, string> = {};
-  style: Record<string, string> = {};
-  classList = new FakeClassList();
-  children: FakeElement[] = [];
-  parentElement: FakeElement | null = null;
-  shadowRoot: FakeElement | null = null;
-  isConnected = true;
-  private attrs = new Map<string, string>();
-  private listeners = new Map<string, Set<EventFn>>();
-  private _textContent = "";
-
-  constructor(tagName: string, id = "") {
-    this.tagName = tagName.toUpperCase();
-    this.id = id;
-  }
-
-  get className(): string {
-    return this.classList.toString();
-  }
-  set className(val: string) {
-    this.classList.setFromString(val);
-  }
-
-  get textContent(): string {
-    return this._textContent;
-  }
-  set textContent(val: string) {
-    this._textContent = val;
-    if (val === "") {
-      this.children = [];
-    }
-  }
-
-  appendChild(child: FakeElement): FakeElement {
-    child.parentElement = this;
-    this.children.push(child);
-    return child;
-  }
-
-  append(...nodes: FakeElement[]): void {
-    for (const node of nodes) {
-      this.appendChild(node);
-    }
-  }
-
-  remove(): void {
-    if (this.parentElement) {
-      this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
-      this.parentElement = null;
-    }
-  }
-
-  contains(target: unknown): boolean {
-    if (target === this) return true;
-    return this.children.some((c) => c.contains(target));
-  }
-
-  setAttribute(name: string, value: string): void {
-    this.attrs.set(name, value);
-    if (name === "id") this.id = value;
-  }
-
-  getAttribute(name: string): string | null {
-    return this.attrs.has(name) ? (this.attrs.get(name) ?? null) : null;
-  }
-
-  removeAttribute(name: string): void {
-    this.attrs.delete(name);
-  }
-
-  addEventListener(type: string, fn: EventFn): void {
-    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
-    this.listeners.get(type)!.add(fn);
-  }
-
-  removeEventListener(type: string, fn: EventFn): void {
-    this.listeners.get(type)?.delete(fn);
-  }
-
-  dispatch(type: string, event: Record<string, unknown> = {}): void {
-    const payload = {
-      type,
-      target: this,
-      preventDefault: vi.fn(),
-      stopPropagation: vi.fn(),
-      composedPath: () => this.buildPath(),
-      ...event,
-    };
-    for (const fn of this.listeners.get(type) ?? []) {
-      fn(payload);
-    }
-  }
-
-  private buildPath(): FakeElement[] {
-    const path: FakeElement[] = [];
-    let cur: FakeElement | null = this;
-    while (cur) {
-      path.push(cur);
-      cur = cur.parentElement;
-    }
-    return path;
-  }
-
-  attachShadow(): FakeElement {
-    this.shadowRoot = new FakeElement("SHADOW-ROOT");
-    return this.shadowRoot;
-  }
-
-  getBoundingClientRect(): DOMRect {
-    return {
-      left: 0,
-      top: 0,
-      right: this.clientWidth,
-      bottom: this.clientHeight,
-      width: this.clientWidth,
-      height: this.clientHeight,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    } as DOMRect;
-  }
-
-  setPointerCapture(): void {}
-  releasePointerCapture(): void {}
-  getAnimations(): unknown[] {
-    return [];
-  }
-  focus(): void {}
-
-  querySelectorAll(selector: string): FakeElement[] {
-    const out: FakeElement[] = [];
-    const visit = (el: FakeElement): void => {
-      for (const child of el.children) {
-        if (matchesSimpleSelector(child, selector)) {
-          out.push(child);
-        }
-        visit(child);
-      }
-    };
-    visit(this);
-    return out;
-  }
-
-  querySelector(selector: string): FakeElement | null {
-    return this.querySelectorAll(selector)[0] ?? null;
-  }
-}
-
-function matchesSimpleSelector(el: FakeElement, selector: string): boolean {
-  if (selector.startsWith(".")) {
-    return el.classList.contains(selector.slice(1));
-  }
-  const attrMatch = /^([a-z]+)\[name="([^"]+)"\]$/i.exec(selector);
-  if (attrMatch) {
-    return el.tagName === attrMatch[1]!.toUpperCase() && el.name === attrMatch[2];
-  }
-  return el.tagName === selector.toUpperCase();
-}
-
-interface InstalledMockDom {
-  elementsById: Map<string, FakeElement>;
-  body: FakeElement;
-  restore: () => void;
-}
-
-function installMockDom(options: { withPopupIds?: boolean; href?: string } = {}): InstalledMockDom {
-  const g = globalThis as unknown as Record<string, unknown>;
-  const saved = {
-    document: g.document,
-    window: g.window,
-    Node: g.Node,
-    Element: g.Element,
-    HTMLElement: g.HTMLElement,
-    HTMLVideoElement: g.HTMLVideoElement,
-    ResizeObserver: g.ResizeObserver,
-    MutationObserver: g.MutationObserver,
-    browser: g.browser,
-  };
-
-  const elementsById = new Map<string, FakeElement>();
-  const body = new FakeElement("BODY");
-  const docListeners = new Map<string, Set<EventFn>>();
-  const winListeners = new Map<string, Set<EventFn>>();
-
-  if (options.withPopupIds) {
-    const register = (tag: string, id: string, extra?: Partial<FakeElement>): FakeElement => {
-      const el = new FakeElement(tag, id);
-      if (extra) Object.assign(el, extra);
-      elementsById.set(id, el);
-      body.appendChild(el);
-      return el;
-    };
-
-    register("span", "kb-status-dot");
-    register("section", "kb-unsupported-card");
-    register("button", "kb-unsupported-options");
-    register("section", "kb-status-card");
-    register("section", "kb-toggles-section");
-    register("div", "kb-peek-hint");
-    register("span", "kb-platform-tag");
-    register("div", "kb-channel");
-    register("div", "kb-summary");
-    register("button", "kb-toggle-active");
-    register("div", "kb-channel-rule-row");
-    register("p", "kb-canvas-warning");
-    register("section", "kb-masks-section");
-    register("ul", "kb-mask-list");
-    register("button", "kb-new-mask");
-    register("button", "kb-copy-share");
-    register("span", "kb-copy-feedback");
-    register("button", "kb-clear-masks");
-    register("label", "kb-autodetect-row");
-    register("input", "kb-toggle-autodetect", { type: "checkbox" });
-    register("label", "kb-guess-row");
-    register("input", "kb-toggle-guess", { type: "checkbox" });
-    register("input", "kb-toggle-streamer", { type: "checkbox" });
-    register("label", "kb-yt-progress-row");
-    register("input", "kb-toggle-yt-progress", { type: "checkbox" });
-    register("kbd", "kb-peek-key-kbd");
-    register("button", "kb-open-options");
-    register("a", "kb-link-github");
-    register("a", "kb-link-kofi");
-
-    for (const val of ["auto", "allow", "block"]) {
-      register("input", `kb-rule-${val}`, { type: "radio", name: "channel-rule", value: val });
-    }
-  }
-
-  g.Node = FakeElement;
-  g.Element = FakeElement;
-  g.HTMLElement = FakeElement;
-  g.HTMLVideoElement = FakeElement;
-  g.ResizeObserver = class {
-    observe(): void {}
-    unobserve(): void {}
-    disconnect(): void {}
-  };
-  g.MutationObserver = class {
-    observe(): void {}
-    disconnect(): void {}
-  };
-
-  g.document = {
-    body,
-    documentElement: body,
-    visibilityState: "visible",
-    hidden: false,
-    activeElement: body,
-    pictureInPictureElement: null,
-    createElement(tag: string) {
-      return new FakeElement(tag);
-    },
-    createElementNS(_ns: string, tag: string) {
-      return new FakeElement(tag);
-    },
-    getElementById(id: string) {
-      return elementsById.get(id) ?? null;
-    },
-    querySelectorAll(selector: string) {
-      return body.querySelectorAll(selector);
-    },
-    addEventListener(type: string, fn: EventFn) {
-      if (!docListeners.has(type)) docListeners.set(type, new Set());
-      docListeners.get(type)!.add(fn);
-    },
-    removeEventListener(type: string, fn: EventFn) {
-      docListeners.get(type)?.delete(fn);
-    },
-  };
-
-  g.window = {
-    location: { href: options.href ?? "https://www.youtube.com/watch?v=abc12345678" },
-    innerWidth: 1280,
-    innerHeight: 720,
-    setTimeout: globalThis.setTimeout.bind(globalThis),
-    clearTimeout: globalThis.clearTimeout.bind(globalThis),
-    setInterval: globalThis.setInterval.bind(globalThis),
-    clearInterval: globalThis.clearInterval.bind(globalThis),
-    requestAnimationFrame: (cb: () => void) => {
-      cb();
-      return 1;
-    },
-    cancelAnimationFrame: () => {},
-    getComputedStyle: () => ({ objectFit: "contain" }),
-    close: vi.fn(),
-    open: vi.fn(),
-    addEventListener(type: string, fn: EventFn) {
-      if (!winListeners.has(type)) winListeners.set(type, new Set());
-      winListeners.get(type)!.add(fn);
-    },
-    removeEventListener(type: string, fn: EventFn) {
-      winListeners.get(type)?.delete(fn);
-    },
-  };
-
-  return {
-    elementsById,
-    body,
-    restore: () => {
-      g.document = saved.document;
-      g.window = saved.window;
-      g.Node = saved.Node;
-      g.Element = saved.Element;
-      g.HTMLElement = saved.HTMLElement;
-      g.HTMLVideoElement = saved.HTMLVideoElement;
-      g.ResizeObserver = saved.ResizeObserver;
-      g.MutationObserver = saved.MutationObserver;
-      g.browser = saved.browser;
-    },
-  };
-}
-
-function createMockStorageArea(store: Map<string, unknown>, onSet?: () => void): StorageAreaLike {
-  return {
-    async get(keys?: string | string[] | Record<string, unknown> | null) {
-      if (keys === null || keys === undefined) return Object.fromEntries(store.entries());
-      if (typeof keys === "string") {
-        return store.has(keys) ? { [keys]: structuredClone(store.get(keys)) } : {};
-      }
-      if (Array.isArray(keys)) {
-        const out: Record<string, unknown> = {};
-        for (const k of keys) if (store.has(k)) out[k] = structuredClone(store.get(k));
-        return out;
-      }
-      const out: Record<string, unknown> = {};
-      for (const [k, def] of Object.entries(keys)) {
-        out[k] = store.has(k) ? structuredClone(store.get(k)) : def;
-      }
-      return out;
-    },
-    async set(items: Record<string, unknown>) {
-      onSet?.();
-      for (const [k, v] of Object.entries(items)) {
-        store.set(k, structuredClone(v));
-      }
-    },
-    async remove(keys: string | string[]) {
-      const list = Array.isArray(keys) ? keys : [keys];
-      for (const k of list) store.delete(k);
-    },
-  };
-}
-
-function buildSamplePageStatus(overrides: Partial<PageStatus> = {}): PageStatus {
-  const settings: UserSettings = {
-    ...DEFAULT_USER_SETTINGS,
-    autoDetectEnabled: true,
-    guessEvalEnabled: true,
-    defaultMaskStyle: "sampled",
-    ...(overrides.settings ?? {}),
-  };
-  return {
-    state: "ready",
-    platform: "youtube",
-    isEmbed: false,
-    channelId: "@gothamchess",
-    channelDisplayName: "GothamChess",
-    videoId: "abc12345678",
-    videoTitle: "Chess Recap",
-    twitchCategory: null,
-    activationMode: settings.activationMode,
-    activationReason: "smart_auto_matched",
-    channelRule: null,
-    tabOverride: null,
-    matchReason: "keyword_title",
-    masks: [],
-    maskCount: 0,
-    sessionMaskCount: 0,
-    autoMaskCount: 0,
-    autoDetectActive: true,
-    autoDetectPhase: "locked",
-    suppressedAutoCount: 0,
-    storageNotice: null,
-    selecting: false,
-    canvasReadback: "ok",
-    defaultMaskStyle: settings.defaultMaskStyle,
-    defaultSolidVariant: settings.defaultSolidVariant,
-    settings,
-    shareCode: "KB1:testcode",
-    ...overrides,
-  };
-}
 
 describe("v1.0.1 UX & logic fixes", () => {
   let activeDom: InstalledMockDom | null = null;
+  let activeController: PlayerController | null = null;
 
   afterEach(() => {
+    activeController?.dispose();
+    activeController = null;
     activeDom?.restore();
     activeDom = null;
   });
@@ -514,7 +89,7 @@ describe("v1.0.1 UX & logic fixes", () => {
           sendMessage: async (): Promise<ContentResponse> => ({ ok: true, status }),
         },
       };
-      (globalThis as unknown as { browser: ExtensionApi }).browser = mockExt;
+      installMockExtensionApi(mockExt);
 
       await initPopupView();
 
@@ -586,7 +161,7 @@ describe("v1.0.1 UX & logic fixes", () => {
             }),
           },
         };
-        (globalThis as unknown as { browser: ExtensionApi }).browser = mockExt;
+        installMockExtensionApi(mockExt);
 
         await initPopupView();
 
@@ -829,12 +404,20 @@ describe("v1.0.1 UX & logic fixes", () => {
   });
 
   describe("3. PlayerController auto-mask redraw guard & degraded Guess-the-Eval plain-peek fallback", () => {
-    function createTestController(settingsOverrides: Partial<UserSettings> = {}) {
+    async function createInitializedController(options: {
+      settingsOverrides?: Partial<UserSettings>;
+      syncSeed?: Array<[string, unknown]>;
+      localSeed?: Array<[string, unknown]>;
+      frameProvider?: () => FrameBuffer | null;
+      degradedMode?: "ok" | "tainted" | "randomized";
+      paused?: boolean;
+    } = {}) {
       activeDom = installMockDom({ href: "https://www.youtube.com/watch?v=testvid1234" });
       const syncStore = new Map<string, unknown>([
-        [SETTINGS_STORAGE_KEY, { ...DEFAULT_USER_SETTINGS, ...settingsOverrides }],
+        [SETTINGS_STORAGE_KEY, { ...DEFAULT_USER_SETTINGS, ...(options.settingsOverrides ?? {}) }],
+        ...(options.syncSeed ?? []),
       ]);
-      const localStore = new Map<string, unknown>();
+      const localStore = new Map<string, unknown>(options.localSeed ?? []);
       const syncSetSpy = vi.fn();
       const localSetSpy = vi.fn();
 
@@ -850,57 +433,34 @@ describe("v1.0.1 UX & logic fixes", () => {
           onMessage: { addListener() {}, removeListener() {} },
         },
       };
-      (globalThis as unknown as { browser: ExtensionApi }).browser = mockExt;
+      installMockExtensionApi(mockExt);
 
-      const video = new FakeElement("VIDEO");
-      Object.assign(video, { readyState: 4, videoWidth: 1280, videoHeight: 720, paused: false });
+      const video = createFakeVideo({ paused: options.paused ?? true });
       const container = new FakeElement("DIV");
       container.appendChild(video);
       activeDom.body.appendChild(container);
 
-      const adapter: PlatformAdapter = {
-        platform: "youtube",
-        isEmbed: false,
-        isExcludedUrl: () => false,
-        getVideoId: () => "testvid1234",
-        getChannelInfo: () => ({ channelId: "@gothamchess", displayName: "GothamChess" }),
-        getPageMetadata: () => ({
-          title: "Chess Game Recap",
-          titleFromDom: true,
-          twitchCategory: null,
-          embedChannelHint: null,
-        }),
-        getVideoElement: () => video as unknown as HTMLVideoElement,
-        getOverlayContainer: () => container as unknown as HTMLElement,
-        observeNavigation: () => () => {},
-      };
-
-      const controller = new PlayerController(adapter);
-      return { controller, syncStore, localStore, syncSetSpy, localSetSpy };
+      const adapter = createTestPlatformAdapter({ video, container });
+      const controller = new PlayerController(adapter, {
+        frameSamplerOptions: {
+          backendOrder: ["html-canvas"],
+          factories: createSyntheticCanvasFactories({
+            getFrame: options.frameProvider ?? (() => null),
+            degradedMode: options.degradedMode ?? "ok",
+          }),
+        },
+      });
+      activeController = controller;
+      await controller.init();
+      return { controller, container, video, syncStore, localStore, syncSetSpy, localSetSpy };
     }
 
     it("rejects redraw requests targeting AUTO masks without spawning duplicates and suppresses overlapping auto masks on new manual masks", async () => {
-      const { controller } = createTestController({ autoDetectEnabled: true });
-      const internal = controller as unknown as {
-        currentVideoId: string | null;
-        currentChannel: { channelId: string; displayName?: string } | null;
-        activation: { active: boolean; dormant: boolean; reason: string; match: { matched: boolean; reason: string } };
-        autoMasks: MaskDefinition[];
-        sessionMasks: MaskDefinition[];
-        selectionTool: { isActive: () => boolean };
-        handlePopupMessage: (msg: PopupToContentMessage) => Promise<ContentResponse>;
-        handleSelectionCommit: (commit: SelectionCommit) => Promise<void>;
-        getRenderedMasks: () => MaskDefinition[];
-      };
+      const { controller } = await createInitializedController({
+        settingsOverrides: { autoDetectEnabled: true },
+        localSeed: [["firstRunToastShown", true]],
+      });
 
-      internal.currentVideoId = "testvid1234";
-      internal.currentChannel = { channelId: "@gothamchess", displayName: "GothamChess" };
-      internal.activation = {
-        active: true,
-        dormant: false,
-        reason: "smart_auto_match",
-        match: { matched: true, reason: "title_keyword" },
-      };
       const autoEvalMask: MaskDefinition = {
         id: "auto:slot_1",
         rect: { x: 0.14, y: 0.1, w: 0.025, h: 0.8 },
@@ -908,10 +468,10 @@ describe("v1.0.1 UX & logic fixes", () => {
         style: "sampled",
         verificationMode: "verified",
       };
-      internal.autoMasks = [autoEvalMask];
+      controller.getMaskState().setAutoMasks([autoEvalMask]);
 
       // 1) Popup redraw message targeting AUTO mask is cleanly rejected.
-      const res = await internal.handlePopupMessage({
+      const res = await controller.handlePopupMessage({
         type: "KB_START_SELECTION",
         role: "eval",
         style: "sampled",
@@ -919,11 +479,11 @@ describe("v1.0.1 UX & logic fixes", () => {
         replaceScope: "auto",
       });
       expect(res.ok).toBe(false);
-      expect(internal.selectionTool.isActive()).toBe(false);
-      expect(internal.sessionMasks).toHaveLength(0);
+      expect(controller.getSelectionTool().isActive()).toBe(false);
+      expect(controller.getMaskState().getSessionMasks()).toHaveLength(0);
 
       // 2) Even a direct selection commit carrying an auto mask ID is ignored without creating duplicates.
-      await internal.handleSelectionCommit({
+      await controller.handleSelectionCommit({
         rect: { x: 0.14, y: 0.1, w: 0.025, h: 0.8 },
         scope: "video",
         role: "eval",
@@ -932,77 +492,55 @@ describe("v1.0.1 UX & logic fixes", () => {
         replaceMaskId: "auto:slot_1",
         replaceScope: "channel",
       });
-      expect(internal.sessionMasks).toHaveLength(0);
+      expect(controller.getMaskState().getSessionMasks()).toHaveLength(0);
 
       // 3) Adding a fresh manual mask via + Add Mask suppresses the overlapping AUTO mask cleanly.
-      await internal.handleSelectionCommit({
+      await controller.handleSelectionCommit({
         rect: { x: 0.14, y: 0.1, w: 0.025, h: 0.8 },
         scope: "video",
         role: "eval",
         style: "solid",
         solidVariant: "slate",
       });
-      expect(internal.sessionMasks).toHaveLength(1);
-      const rendered = internal.getRenderedMasks();
+      const sessionMasks = controller.getMaskState().getSessionMasks();
+      expect(sessionMasks).toHaveLength(1);
+      const rendered = controller.getRenderedMasks();
       expect(rendered).toHaveLength(1);
-      expect(rendered[0]!.id).toBe(internal.sessionMasks[0]!.id);
+      expect(rendered[0]!.id).toBe(sessionMasks[0]!.id);
     });
 
-    it("falls back Guess-the-Eval hotkey and mask click to plain peek when pixel readback is degraded without changing saved settings", () => {
-      const { controller, syncStore, syncSetSpy } = createTestController({
-        guessEvalEnabled: true,
-        autoDetectEnabled: true,
+    it("falls back Guess-the-Eval hotkey and mask click to plain peek when pixel readback is degraded without changing saved settings", async () => {
+      const { controller, syncStore, syncSetSpy } = await createInitializedController({
+        settingsOverrides: {
+          activationMode: "always_on",
+          guessEvalEnabled: true,
+          autoDetectEnabled: true,
+        },
+        localSeed: [["firstRunToastShown", true]],
+        degradedMode: "tainted",
       });
 
-      const internal = controller as unknown as {
-        settings: UserSettings;
-        probeCompleted: boolean;
-        activation: { active: boolean; dormant: boolean; reason: string; match: { matched: boolean; reason: string } };
-        sessionMasks: MaskDefinition[];
-        frameSampler: { isDegraded: () => boolean };
-        maskLayer: { setMasks: (masks: MaskDefinition[]) => void };
-        guessPicker: { isOpen: () => boolean };
-        peekController: { isMaskPeeking: (id: string) => boolean };
-        resolveCurrentHotkeyAction: () => { kind: string; maskIds?: readonly string[]; maskId?: string };
-        handleMaskClick: (mask: MaskDefinition, cssRect: PixelRect | null) => void;
-      };
-
-      internal.settings = {
-        ...DEFAULT_USER_SETTINGS,
-        guessEvalEnabled: true,
-        autoDetectEnabled: true,
-      };
-      internal.probeCompleted = true;
-      internal.activation = {
-        active: true,
-        dormant: false,
-        reason: "always_on",
-        match: { matched: true, reason: "always_on" },
-      };
-
-      const evalMask: MaskDefinition = {
-        id: "m1",
+      await controller.handleSelectionCommit({
         rect: { x: 0.14, y: 0.1, w: 0.025, h: 0.8 },
+        scope: "video",
         role: "eval",
         style: "solid",
         solidVariant: "slate",
-      };
-      internal.sessionMasks = [evalMask];
-      internal.maskLayer.setMasks([evalMask]);
+      });
 
-      // Simulate degraded pixel readback (tainted / randomized).
-      vi.spyOn(internal.frameSampler, "isDegraded").mockReturnValue(true);
+      const evalMask = controller.getMaskState().getSessionMasks()[0]!;
+      expect(controller.getFrameSampler().isDegraded()).toBe(true);
 
       // Pressing E resolves plain peek instead of opening the 1-5 Guess picker.
-      expect(internal.resolveCurrentHotkeyAction()).toEqual({
+      expect(controller.resolveCurrentHotkeyAction()).toEqual({
         kind: "peek",
-        maskIds: ["m1"],
+        maskIds: [evalMask.id],
       });
 
       // Clicking the eval mask triggers plain timed peek instead of opening the Guess picker.
-      internal.handleMaskClick(evalMask, { x: 100, y: 40, width: 20, height: 280 });
-      expect(internal.guessPicker.isOpen()).toBe(false);
-      expect(internal.peekController.isMaskPeeking("m1")).toBe(true);
+      controller.triggerMaskClick(evalMask, { x: 100, y: 40, width: 20, height: 280 });
+      expect(controller.isGuessPickerOpen()).toBe(false);
+      expect(controller.isMaskPeeking(evalMask.id)).toBe(true);
 
       // Saved storage.sync preference remains untouched.
       expect(syncSetSpy).not.toHaveBeenCalled();
@@ -1039,7 +577,7 @@ describe("v1.0.1 UX & logic fixes", () => {
           sendMessage: async (): Promise<ContentResponse> => ({ ok: true, status }),
         },
       };
-      (globalThis as unknown as { browser: ExtensionApi }).browser = mockExt;
+      installMockExtensionApi(mockExt);
 
       await initPopupView();
 
@@ -1064,11 +602,6 @@ describe("v1.0.1 UX & logic fixes", () => {
     });
 
     it("Clear removes manual masks only, preserves cached/AUTO masks, and triggers an immediate CV wake check", async () => {
-      const { controller, syncStore, localStore } = createTestController({
-        autoDetectEnabled: true,
-        activationMode: "smart_auto",
-      });
-
       const presetKey = createChannelPresetKey("youtube", "@gothamchess");
       const cacheKey = createCachedRoiKey("youtube", "@gothamchess");
       const channelPreset: ChannelPreset = {
@@ -1093,56 +626,40 @@ describe("v1.0.1 UX & logic fixes", () => {
           },
         ],
       };
-      syncStore.set(presetKey, channelPreset);
-      localStore.set(cacheKey, {
-        schemaVersion: 1,
-        platform: "youtube",
-        channelId: "@gothamchess",
-        rois: [
-          {
-            rect: { x: 0.14, y: 0.1, w: 0.025, h: 0.8 },
-            boardSide: "right",
-            lastVerifiedAt: 1700000000000,
-          },
+
+      const { controller, syncStore, localStore } = await createInitializedController({
+        settingsOverrides: {
+          autoDetectEnabled: true,
+          activationMode: "smart_auto",
+        },
+        syncSeed: [[presetKey, channelPreset]],
+        localSeed: [
+          ["firstRunToastShown", true],
+          [
+            cacheKey,
+            {
+              schemaVersion: 1,
+              platform: "youtube",
+              channelId: "@gothamchess",
+              rois: [
+                {
+                  rect: { x: 0.14, y: 0.1, w: 0.025, h: 0.8 },
+                  boardSide: "right",
+                  lastVerifiedAt: 1700000000000,
+                },
+              ],
+              lastAccessedAt: 1700000000000,
+            },
+          ],
         ],
-        lastAccessedAt: 1700000000000,
       });
 
-      const internal = controller as unknown as {
-        currentVideoId: string | null;
-        currentChannel: { channelId: string; displayName?: string } | null;
-        currentMetadata: { title: string | null; titleFromDom: boolean; twitchCategory: string | null; embedChannelHint: string | null };
-        channelPreset: ChannelPreset | null;
-        sessionMasks: MaskDefinition[];
-        autoMasks: MaskDefinition[];
-        suppressedAutoRects: unknown[];
-        probeCompleted: boolean;
-        activation: { active: boolean; dormant: boolean; reason: string; match: { matched: boolean; reason: string } };
-        handlePopupMessage: (msg: PopupToContentMessage) => Promise<ContentResponse>;
-        getRenderedMasks: () => MaskDefinition[];
-        captureCurrentVideoFrame: () => null;
-        runCvTick: (reason: string) => void;
-      };
-
-      internal.probeCompleted = true;
-      vi.spyOn(internal, "captureCurrentVideoFrame").mockReturnValue(null);
-      internal.currentVideoId = "testvid1234";
-      internal.currentChannel = { channelId: "@gothamchess", displayName: "GothamChess" };
-      internal.currentMetadata = {
-        title: "Chess Game Recap",
-        titleFromDom: true,
-        twitchCategory: null,
-        embedChannelHint: null,
-      };
-      internal.channelPreset = channelPreset;
-      internal.sessionMasks = [
-        {
-          id: "m_session_lines",
-          rect: { x: 0.65, y: 0.12, w: 0.25, h: 0.2 },
-          role: "lines",
-          style: "blur",
-        },
-      ];
+      controller.getMaskState().addSessionMask({
+        id: "m_session_lines",
+        rect: { x: 0.65, y: 0.12, w: 0.25, h: 0.2 },
+        role: "lines",
+        style: "blur",
+      });
       const overlappingAutoMask: MaskDefinition = {
         id: "auto:slot_1",
         rect: { x: 0.14, y: 0.1, w: 0.025, h: 0.8 },
@@ -1150,92 +667,54 @@ describe("v1.0.1 UX & logic fixes", () => {
         style: "sampled",
         verificationMode: "verified",
       };
-      internal.autoMasks = [overlappingAutoMask];
-      internal.activation = {
-        active: true,
-        dormant: false,
-        reason: "smart_auto_matched",
-        match: { matched: true, reason: "keyword_title" },
-      };
+      controller.getMaskState().setAutoMasks([overlappingAutoMask]);
 
       // Before Clear: manual eval mask suppresses the overlapping AUTO mask.
-      expect(internal.getRenderedMasks().map((m) => m.id)).toEqual([
+      expect(controller.getRenderedMasks().map((m) => m.id)).toEqual([
         "m_channel_eval",
         "m_session_lines",
       ]);
 
-      const runCvTickSpy = vi.spyOn(internal, "runCvTick").mockImplementation(() => {});
+      const runTickSpy = vi.spyOn(controller.getCvSession(), "runTick").mockImplementation(() => {});
 
-      const clearRes = await internal.handlePopupMessage({ type: "KB_CLEAR_CHANNEL_MASKS" });
+      const clearRes = await controller.handlePopupMessage({ type: "KB_CLEAR_CHANNEL_MASKS" });
       expect(clearRes).toEqual({ ok: true, clearedCount: 2 });
 
       // Manual masks removed from state & sync storage; cached ROIs & AUTO masks preserved.
-      expect(internal.channelPreset).toBeNull();
-      expect(internal.sessionMasks).toEqual([]);
+      expect(controller.getMaskState().getChannelPreset()).toBeNull();
+      expect(controller.getMaskState().getSessionMasks()).toEqual([]);
       expect(syncStore.has(presetKey)).toBe(false);
       expect(localStore.has(cacheKey)).toBe(true);
-      expect(internal.suppressedAutoRects).toEqual([]);
+      expect(controller.getMaskState().getSuppressedAutoRects()).toEqual([]);
 
       // Overlapping AUTO mask immediately re-attaches and fresh CV wake check fires.
-      expect(internal.getRenderedMasks().map((m) => m.id)).toEqual(["auto:slot_1"]);
-      expect(runCvTickSpy).toHaveBeenCalledWith("wake");
+      expect(controller.getRenderedMasks().map((m) => m.id)).toEqual(["auto:slot_1"]);
+      expect(runTickSpy).toHaveBeenCalledWith("wake");
 
       // Calling Clear again with 0 manual masks is a safe no-op that never removes AUTO masks.
-      const secondClear = await internal.handlePopupMessage({ type: "KB_CLEAR_CHANNEL_MASKS" });
+      const secondClear = await controller.handlePopupMessage({ type: "KB_CLEAR_CHANNEL_MASKS" });
       expect(secondClear).toEqual({ ok: true, clearedCount: 0 });
-      expect(internal.getRenderedMasks().map((m) => m.id)).toEqual(["auto:slot_1"]);
+      expect(controller.getRenderedMasks().map((m) => m.id)).toEqual(["auto:slot_1"]);
     });
 
     it("remembers Selection HUD preferences in memory per tab without storage writes, preserves them across Redraw, and clamps when degraded", async () => {
-      const { controller, localStore, syncSetSpy, localSetSpy } = createTestController({
-        autoDetectEnabled: true,
-        defaultMaskStyle: "sampled",
-        defaultSolidVariant: "slate",
+      const { controller, container, syncSetSpy, localSetSpy } = await createInitializedController({
+        settingsOverrides: {
+          autoDetectEnabled: true,
+          defaultMaskStyle: "sampled",
+          defaultSolidVariant: "slate",
+        },
+        localSeed: [["firstRunToastShown", true]],
       });
-      // Pre-mark first-run toast so unrelated one-time toast persistence does not fire.
-      localStore.set("firstRunToastShown", true);
 
-      const internal = controller as unknown as {
-        currentVideoId: string | null;
-        currentChannel: { channelId: string; displayName?: string } | null;
-        currentMetadata: { title: string | null; titleFromDom: boolean; twitchCategory: string | null; embedChannelHint: string | null };
-        probeCompleted: boolean;
-        activation: { active: boolean; dormant: boolean; reason: string; match: { matched: boolean; reason: string } };
-        sessionMasks: MaskDefinition[];
-        frameSampler: { isDegraded: () => boolean };
-        selectionTool: SelectionTool;
-        captureCurrentVideoFrame: () => null;
-        captureCvVideoFrameWithStatus: () => { status: "not-ready"; buffer: null; reason: "video-not-ready" };
-        handlePopupMessage: (msg: PopupToContentMessage) => Promise<ContentResponse>;
-        handleSelectionCommit: (commit: SelectionCommit) => Promise<void>;
-      };
+      // Clear any diagnostic write performed during initial startup probe so we assert zero writes during HUD actions.
+      syncSetSpy.mockClear();
+      localSetSpy.mockClear();
 
-      internal.probeCompleted = true;
-      vi.spyOn(internal, "captureCurrentVideoFrame").mockReturnValue(null);
-      vi.spyOn(internal, "captureCvVideoFrameWithStatus").mockReturnValue({
-        status: "not-ready",
-        buffer: null,
-        reason: "video-not-ready",
-      });
-      internal.currentVideoId = "testvid1234";
-      internal.currentChannel = { channelId: "@gothamchess", displayName: "GothamChess" };
-      internal.currentMetadata = {
-        title: "Chess Game Recap",
-        titleFromDom: true,
-        twitchCategory: null,
-        embedChannelHint: null,
-      };
-      internal.activation = {
-        active: true,
-        dormant: false,
-        reason: "smart_auto_matched",
-        match: { matched: true, reason: "keyword_title" },
-      };
-
-      const startSpy = vi.spyOn(internal.selectionTool, "start");
+      const startSpy = vi.spyOn(controller.getSelectionTool(), "start");
 
       // 1) User adds a video-only "Other" Blur mask with Auto-crop ON (no channel preset write).
-      await internal.handleSelectionCommit({
+      await controller.handleSelectionCommit({
         rect: { x: 0.6, y: 0.2, w: 0.2, h: 0.25 },
         scope: "video",
         role: "lines",
@@ -1247,7 +726,7 @@ describe("v1.0.1 UX & logic fixes", () => {
       expect(localSetSpy).not.toHaveBeenCalled();
 
       // 2) Next + Add Mask pre-populates remembered role, fillStyle, scope, and autoCropDrag.
-      const addRes = await internal.handlePopupMessage({ type: "KB_START_SELECTION" });
+      const addRes = await controller.handlePopupMessage({ type: "KB_START_SELECTION" });
       expect(addRes.ok).toBe(true);
       expect(startSpy).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -1259,9 +738,9 @@ describe("v1.0.1 UX & logic fixes", () => {
           replaceMaskId: undefined,
         }),
       );
-      internal.selectionTool.stop();
+      controller.getSelectionTool().stop();
 
-      // 3) Add a channel Eval/Black mask manually into sessionMasks to test Redraw isolation.
+      // 3) Add a video Eval/Black mask to test Redraw isolation.
       const existingEvalMask: MaskDefinition = {
         id: "m_eval_target",
         rect: { x: 0.14, y: 0.1, w: 0.025, h: 0.8 },
@@ -1269,9 +748,9 @@ describe("v1.0.1 UX & logic fixes", () => {
         style: "solid",
         solidVariant: "black",
       };
-      internal.sessionMasks.push(existingEvalMask);
+      controller.getMaskState().addSessionMask(existingEvalMask);
 
-      const redrawStart = await internal.handlePopupMessage({
+      const redrawStart = await controller.handlePopupMessage({
         type: "KB_START_SELECTION",
         replaceMaskId: "m_eval_target",
         replaceScope: "session",
@@ -1290,7 +769,7 @@ describe("v1.0.1 UX & logic fixes", () => {
       );
 
       // Committing the Redraw with Slate and autoCropDrag=false MUST NOT clobber + Add Mask defaults.
-      await internal.handleSelectionCommit({
+      await controller.handleSelectionCommit({
         rect: { x: 0.15, y: 0.1, w: 0.024, h: 0.8 },
         scope: "video",
         role: "eval",
@@ -1301,7 +780,7 @@ describe("v1.0.1 UX & logic fixes", () => {
         replaceScope: "session",
       });
 
-      await internal.handlePopupMessage({ type: "KB_START_SELECTION" });
+      await controller.handlePopupMessage({ type: "KB_START_SELECTION" });
       expect(startSpy).toHaveBeenLastCalledWith(
         expect.objectContaining({
           role: "lines",
@@ -1311,10 +790,10 @@ describe("v1.0.1 UX & logic fixes", () => {
           replaceMaskId: undefined,
         }),
       );
-      internal.selectionTool.stop();
+      controller.getSelectionTool().stop();
 
       // 4) Remember Eval + Match + Auto-crop ON, then simulate degraded readback -> HUD clamps to Slate + autoCropDrag=false.
-      await internal.handleSelectionCommit({
+      await controller.handleSelectionCommit({
         rect: { x: 0.2, y: 0.1, w: 0.025, h: 0.8 },
         scope: "video",
         role: "eval",
@@ -1322,8 +801,8 @@ describe("v1.0.1 UX & logic fixes", () => {
         autoCropDrag: true,
       });
 
-      vi.spyOn(internal.frameSampler, "isDegraded").mockReturnValue(true);
-      await internal.handlePopupMessage({ type: "KB_START_SELECTION" });
+      vi.spyOn(controller.getFrameSampler(), "isDegraded").mockReturnValue(true);
+      await controller.handlePopupMessage({ type: "KB_START_SELECTION" });
       expect(startSpy).toHaveBeenLastCalledWith(
         expect.objectContaining({
           role: "eval",
@@ -1334,18 +813,19 @@ describe("v1.0.1 UX & logic fixes", () => {
         }),
       );
 
-      // Verify SelectionTool's live HUD actually clamped Match -> Slate and disabled Auto-crop.
-      const toolInternal = internal.selectionTool as unknown as {
-        selectedFill: string;
-        autoCropDrag: boolean;
-        autoCropBtn: { disabled: boolean };
-        fillButtons: { auto: { disabled: boolean }; slate: { getAttribute: (n: string) => string | null } };
-      };
-      expect(toolInternal.selectedFill).toBe("slate");
-      expect(toolInternal.fillButtons.auto.disabled).toBe(true);
-      expect(toolInternal.fillButtons.slate.getAttribute("aria-pressed")).toBe("true");
-      expect(toolInternal.autoCropDrag).toBe(false);
-      expect(toolInternal.autoCropBtn.disabled).toBe(true);
+      // Verify SelectionTool's live Shadow DOM HUD actually clamped Match -> Slate and disabled Auto-crop.
+      const shadowRoot = findShadowOverlayRoot(container)!;
+      expect(shadowRoot).not.toBeNull();
+      const autoCropBtn = shadowRoot.querySelector(".kb-hud-toggle-btn")!;
+      const segButtons = shadowRoot.querySelectorAll(".kb-hud-seg-btn");
+      const matchBtn = segButtons.find((b) => b.textContent === "Match")!;
+      const slateBtn = segButtons.find((b) => b.textContent === "Slate")!;
+
+      expect(matchBtn.disabled).toBe(true);
+      expect(matchBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(slateBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(autoCropBtn.disabled).toBe(true);
+      expect(autoCropBtn.getAttribute("aria-pressed")).toBe("false");
 
       expect(syncSetSpy).not.toHaveBeenCalled();
       expect(localSetSpy).not.toHaveBeenCalled();

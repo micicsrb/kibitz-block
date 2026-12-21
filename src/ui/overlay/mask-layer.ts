@@ -45,6 +45,7 @@ export class MaskLayer {
   private callbacks: MaskLayerCallbacks;
   private entries = new Map<string, MaskNodeEntry>();
   private closingEntries = new Map<string, MaskNodeEntry>();
+  private closingTimers = new Map<string, number>();
   private masks: MaskDefinition[] = [];
   private contentRect: PixelRect | null = null;
   private settings: MaskLayerSettings = {
@@ -156,6 +157,10 @@ export class MaskLayer {
     const nextIds = new Set(masks.map((m) => m.id));
 
     if (!animateExit && this.closingEntries.size > 0) {
+      for (const timerId of this.closingTimers.values()) {
+        window.clearTimeout(timerId);
+      }
+      this.closingTimers.clear();
       for (const closing of this.closingEntries.values()) {
         closing.el.remove();
       }
@@ -184,6 +189,11 @@ export class MaskLayer {
       if (!entry) {
         const reviving = this.closingEntries.get(mask.id);
         if (reviving) {
+          const timerId = this.closingTimers.get(mask.id);
+          if (timerId !== undefined) {
+            window.clearTimeout(timerId);
+            this.closingTimers.delete(mask.id);
+          }
           this.closingEntries.delete(mask.id);
           reviving.el.removeAttribute("data-closing");
           reviving.mask = mask;
@@ -242,6 +252,11 @@ export class MaskLayer {
   }
 
   private beginMaskFadeOut(id: string, entry: MaskNodeEntry): void {
+    const prevTimer = this.closingTimers.get(id);
+    if (prevTimer !== undefined) {
+      window.clearTimeout(prevTimer);
+      this.closingTimers.delete(id);
+    }
     const existingClosing = this.closingEntries.get(id);
     if (existingClosing && existingClosing !== entry) {
       existingClosing.el.remove();
@@ -251,6 +266,11 @@ export class MaskLayer {
     entry.el.setAttribute("data-closing", "");
 
     const finishRemoval = (): void => {
+      const timerId = this.closingTimers.get(id);
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId);
+        this.closingTimers.delete(id);
+      }
       if (this.closingEntries.get(id) === entry) {
         this.closingEntries.delete(id);
         entry.el.remove();
@@ -260,14 +280,14 @@ export class MaskLayer {
     const animations =
       typeof entry.el.getAnimations === "function" ? entry.el.getAnimations() : [];
     if (animations.length === 0) {
-      window.setTimeout(finishRemoval, 180);
+      this.closingTimers.set(id, window.setTimeout(finishRemoval, 180));
       return;
     }
 
     void Promise.race([
       Promise.allSettled(animations.map((a) => a.finished)),
       new Promise<void>((resolve) => {
-        window.setTimeout(resolve, 240);
+        this.closingTimers.set(id, window.setTimeout(resolve, 240));
       }),
     ]).then(finishRemoval);
   }

@@ -33,6 +33,19 @@ import {
 
 type StatusDotTone = "active" | "paused" | "disabled";
 
+const MUTATION_SCAN_REFRESH_DELAY_MS = 350;
+const DEFAULT_SCAN_REFRESH_DELAY_MS = 750;
+const MAX_SCAN_REFRESH_ATTEMPTS = 5;
+
+function computeMaskSummarySignature(masks: readonly MaskSummary[]): string {
+  return masks
+    .map(
+      (mask) =>
+        `${mask.id}:${mask.scope}:${mask.role}:${mask.style}:${mask.solidVariant ?? ""}:${mask.hidden ? "1" : "0"}`,
+    )
+    .join("|");
+}
+
 function getDegradedReadbackReason(canvasReadback: CanvasProbeStatus): string | null {
   if (canvasReadback === "randomized") {
     return "Unavailable: browser privacy shield blocked pixel readback";
@@ -191,6 +204,9 @@ export async function initPopupView(): Promise<void> {
   let copyTimer: number | null = null;
   let scanRefreshTimer: number | null = null;
   let scanRefreshAttempts = 0;
+  let pendingMutationFollowUp = false;
+  let preMutationAutoMaskCount = 0;
+  let mutationPollBaseline: { maskSignature: string; autoMaskCount: number } | null = null;
   let lastHighlightedMaskId: string | null = null;
 
   const clearScanRefreshTimer = (): void => {
@@ -198,6 +214,19 @@ export async function initPopupView(): Promise<void> {
       window.clearTimeout(scanRefreshTimer);
       scanRefreshTimer = null;
     }
+  };
+
+  const resetMutationFollowUp = (): void => {
+    pendingMutationFollowUp = false;
+    mutationPollBaseline = null;
+  };
+
+  const armMutationFollowUp = (): void => {
+    clearScanRefreshTimer();
+    scanRefreshAttempts = 0;
+    preMutationAutoMaskCount = currentStatus?.autoMaskCount ?? 0;
+    pendingMutationFollowUp = true;
+    mutationPollBaseline = null;
   };
 
   const setStatusDot = (tone: StatusDotTone, label: string): void => {
@@ -227,6 +256,7 @@ export async function initPopupView(): Promise<void> {
   });
   window.addEventListener("pagehide", () => {
     clearScanRefreshTimer();
+    resetMutationFollowUp();
     setHoveredMaskHighlight(null);
   });
   window.addEventListener("blur", () => {
@@ -400,6 +430,9 @@ export async function initPopupView(): Promise<void> {
         blurOption.disabled = nextRole === "eval";
       }
       styleSelect.value = canvasDegraded && nextFill === "auto" ? "slate" : nextFill;
+      if (!isAuto) {
+        armMutationFollowUp();
+      }
       void sendMaskUpdate(nextRole, nextFill);
     });
 
@@ -448,6 +481,9 @@ export async function initPopupView(): Promise<void> {
       const nextHidden = !isHidden;
       if (nextHidden) {
         setHoveredMaskHighlight(null);
+      }
+      if (!isAuto && nextHidden) {
+        armMutationFollowUp();
       }
       const res = await sendMessageToActiveTab<ContentResponse>({
         type: "KB_TOGGLE_MASK_HIDDEN",
@@ -514,6 +550,7 @@ export async function initPopupView(): Promise<void> {
     delBtn.addEventListener("click", async () => {
       delBtn.disabled = true;
       setHoveredMaskHighlight(null);
+      armMutationFollowUp();
       const res = await sendMessageToActiveTab<ContentResponse>({
         type: "KB_DELETE_MASK",
         maskId: mask.id,
@@ -539,7 +576,7 @@ export async function initPopupView(): Promise<void> {
     timeoutMs: 2000,
     onConfirm: async () => {
       clearMasksBtn.disabled = true;
-      scanRefreshAttempts = 0;
+      armMutationFollowUp();
       setHoveredMaskHighlight(null);
       await sendMessageToActiveTab({ type: "KB_CLEAR_CHANNEL_MASKS" });
       await refreshStatus();
@@ -596,24 +633,49 @@ export async function initPopupView(): Promise<void> {
   };
 
   const scheduleFollowUpScanRefresh = (status: PageStatus): void => {
-    const shouldPoll =
-      status.state === "ready" &&
-      status.autoDetectActive &&
+    if (
+      status.state !== "ready" ||
+      !status.autoDetectActive ||
+      status.suppressedAutoCount > 0
+    ) {
+      resetMutationFollowUp();
+      clearScanRefreshTimer();
+      return;
+    }
+
+    if (mutationPollBaseline !== null) {
+      const currentSignature = computeMaskSummarySignature(status.masks);
+      if (
+        currentSignature !== mutationPollBaseline.maskSignature ||
+        status.autoMaskCount !== mutationPollBaseline.autoMaskCount
+      ) {
+        mutationPollBaseline = null;
+      }
+    }
+
+    const isMutationPolling = mutationPollBaseline !== null;
+    const shouldPollEmptyScan =
       status.maskCount === 0 &&
-      status.suppressedAutoCount === 0 &&
       (status.autoDetectPhase === "candidate" || status.autoDetectPhase === "searching");
 
-    if (!shouldPoll || scanRefreshAttempts >= 5) {
+    if ((!isMutationPolling && !shouldPollEmptyScan) || scanRefreshAttempts >= MAX_SCAN_REFRESH_ATTEMPTS) {
+      if (scanRefreshAttempts >= MAX_SCAN_REFRESH_ATTEMPTS) {
+        mutationPollBaseline = null;
+      }
       clearScanRefreshTimer();
       return;
     }
 
     if (scanRefreshTimer !== null) return;
+    const delayMs =
+      isMutationPolling || status.autoDetectPhase === "candidate"
+        ? MUTATION_SCAN_REFRESH_DELAY_MS
+        : DEFAULT_SCAN_REFRESH_DELAY_MS;
     scanRefreshTimer = window.setTimeout(() => {
       scanRefreshTimer = null;
       scanRefreshAttempts += 1;
       void refreshStatus();
-    }, 750);
+    }, delayMs);
   };
 
   const renderStatus = (status: PageStatus | null): void => {
@@ -621,6 +683,7 @@ export async function initPopupView(): Promise<void> {
 
     if (!status) {
       clearScanRefreshTimer();
+      resetMutationFollowUp();
       setStatusDot("disabled", "Standby");
       unsupportedCard.hidden = false;
       statusCard.hidden = true;
@@ -673,6 +736,7 @@ export async function initPopupView(): Promise<void> {
 
     if (status.state === "excluded_shorts") {
       clearScanRefreshTimer();
+      resetMutationFollowUp();
       setStatusDot("disabled", "Disabled on YouTube Shorts");
       channelEl.textContent = "YouTube Shorts";
       summaryEl.textContent = "Masks are disabled on Shorts.";
@@ -685,6 +749,7 @@ export async function initPopupView(): Promise<void> {
 
     if (status.state === "no_video") {
       clearScanRefreshTimer();
+      resetMutationFollowUp();
       setStatusDot("disabled", "Standby");
       channelEl.textContent = status.platform === "twitch" ? "No live player" : "No video player";
       summaryEl.textContent = "Open a video or stream to add masks.";
@@ -697,6 +762,7 @@ export async function initPopupView(): Promise<void> {
 
     if (status.state === "pip_paused") {
       clearScanRefreshTimer();
+      resetMutationFollowUp();
       setStatusDot("paused", "Paused in Picture-in-Picture");
       channelEl.textContent = status.channelId ?? "Picture-in-Picture";
       summaryEl.textContent = "Masks pause during Picture-in-Picture.";
@@ -720,6 +786,7 @@ export async function initPopupView(): Promise<void> {
 
     if (status.state === "dormant_non_chess") {
       clearScanRefreshTimer();
+      resetMutationFollowUp();
       if (status.activationReason === "channel_rule_block") {
         setStatusDot("disabled", "Ignored channel");
         summaryEl.textContent = "Ignored channel · Click Wake for this session";
@@ -743,6 +810,7 @@ export async function initPopupView(): Promise<void> {
 
     if (status.state === "paused") {
       clearScanRefreshTimer();
+      resetMutationFollowUp();
       setStatusDot(
         status.settings.enabled ? "paused" : "disabled",
         status.settings.enabled ? "Paused" : "Disabled",
@@ -803,6 +871,22 @@ export async function initPopupView(): Promise<void> {
     );
 
     renderMaskList(status, true);
+    if (pendingMutationFollowUp) {
+      pendingMutationFollowUp = false;
+      if (status.autoDetectActive && status.suppressedAutoCount === 0) {
+        const autoAlreadyIncreased = status.autoMaskCount > preMutationAutoMaskCount;
+        if (!autoAlreadyIncreased || status.autoDetectPhase === "candidate") {
+          mutationPollBaseline = {
+            maskSignature: computeMaskSummarySignature(status.masks),
+            autoMaskCount: status.autoMaskCount,
+          };
+        } else {
+          mutationPollBaseline = null;
+        }
+      } else {
+        mutationPollBaseline = null;
+      }
+    }
     scheduleFollowUpScanRefresh(status);
   };
 
@@ -818,6 +902,7 @@ export async function initPopupView(): Promise<void> {
   toggleActiveBtn.addEventListener("click", async () => {
     toggleActiveBtn.disabled = true;
     scanRefreshAttempts = 0;
+    resetMutationFollowUp();
     setHoveredMaskHighlight(null);
     const res = await sendMessageToActiveTab<ContentResponse>({ type: "KB_TOGGLE_TAB_ACTIVE" });
     toggleActiveBtn.disabled = false;
@@ -861,6 +946,7 @@ export async function initPopupView(): Promise<void> {
     radio.addEventListener("change", async () => {
       if (!radio.checked || !currentStatus) return;
       scanRefreshAttempts = 0;
+      resetMutationFollowUp();
       setHoveredMaskHighlight(null);
       const rule: ChannelRule | null =
         radio.value === "allow" ? "allow" : radio.value === "block" ? "block" : null;
@@ -878,6 +964,7 @@ export async function initPopupView(): Promise<void> {
 
   const updateQuickToggle = async (patch: Partial<UserSettings>): Promise<void> => {
     scanRefreshAttempts = 0;
+    resetMutationFollowUp();
     currentSettings = await saveSettings(patch);
     if (currentStatus) {
       const res = await sendMessageToActiveTab<ContentResponse>({

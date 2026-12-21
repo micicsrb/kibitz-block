@@ -91,6 +91,7 @@ export type PopupToContentMessage =
   | { type: "KB_HIGHLIGHT_MASK"; maskId: string | null }
   | { type: "KB_DELETE_MASK"; maskId: string; scope: "channel" | "session" }
   | { type: "KB_CLEAR_CHANNEL_MASKS" }
+  | { type: "KB_RESCAN" }
   | { type: "KB_TOGGLE_TAB_ACTIVE" }
   | { type: "KB_SET_CHANNEL_RULE"; rule: ChannelRule | null }
   | { type: "KB_UPDATE_SETTINGS"; patch: Partial<UserSettings> };
@@ -115,6 +116,7 @@ const POPUP_MESSAGE_TYPES = new Set<PopupToContentMessage["type"]>([
   "KB_HIGHLIGHT_MASK",
   "KB_DELETE_MASK",
   "KB_CLEAR_CHANNEL_MASKS",
+  "KB_RESCAN",
   "KB_TOGGLE_TAB_ACTIVE",
   "KB_SET_CHANNEL_RULE",
   "KB_UPDATE_SETTINGS",

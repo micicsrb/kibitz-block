@@ -63,21 +63,22 @@ export function rectsOverlapForMaskDedupe(
 }
 
 /**
- * Filter out any auto-detected masks that overlap active manual masks or user-suppressed rects.
- * Manual overrides always win and never get stacked with auto masks.
+ * Filter out any auto-detected masks that overlap active, visible manual masks or user-suppressed rects.
+ * Manual masks with `hidden === true` are ignored so hidden manual overrides never block auto-detection.
  */
 export function filterOverlappingAutoMasks<T extends { rect: NormalizedRect }>(
-  manualMasks: readonly Pick<MaskDefinition, "rect">[],
+  manualMasks: readonly Pick<MaskDefinition, "rect" | "hidden">[],
   autoMasks: readonly T[],
   suppressedRects: readonly NormalizedRect[] = [],
 ): T[] {
   if (autoMasks.length === 0) return [];
-  if (manualMasks.length === 0 && suppressedRects.length === 0) {
+  const activeManualMasks = manualMasks.filter((manual) => manual.hidden !== true);
+  if (activeManualMasks.length === 0 && suppressedRects.length === 0) {
     return autoMasks.slice();
   }
 
   return autoMasks.filter((autoMask) => {
-    for (const manual of manualMasks) {
+    for (const manual of activeManualMasks) {
       if (rectsOverlapForMaskDedupe(autoMask.rect, manual.rect)) {
         return false;
       }

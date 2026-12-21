@@ -21,7 +21,9 @@ if (!win.__KIBITZ_BLOCK_EMBED_INIT__) {
     const controller = new PlayerController(adapter, {
       shouldHandlePopupMessage: (message, status) => {
         if (
-          (message.type === "KB_GET_STATUS" || message.type === "KB_START_SELECTION") &&
+          (message.type === "KB_GET_STATUS" ||
+            message.type === "KB_START_SELECTION" ||
+            message.type === "KB_RESCAN") &&
           status.state === "no_video"
         ) {
           return false;

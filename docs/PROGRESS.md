@@ -15,6 +15,16 @@ Tracks implementation progress across the locked 5-stage engineering roadmap def
 | **5** | Visual Design Polish, Real Links, Final Docs & v1.0.0 Store Packaging | `Completed` | `typecheck` · `test` (134/134) · `build` · `package` (Chrome/FF/source zips) · `cv:bench` · 3-point Chrome/FF QA | `v1.0.0` release commit on `main` |
 | **v1.0.1** | Firefox Readback Fix, UX Polish & Thin-Slit CV Suppression | `Completed` | `typecheck` · `test` (161/161) · `cv:bench` (18/18, 0.8867 IoU, 0.04% VLeak, 0 FP) · `package` (Chrome/FF/source zips) | `v1.0.1` release commit on `main` |
 
+## v1.1.0 Stage Overview
+
+| Stage | Milestone | Status | Gate Verification | Commit |
+| :---: | :--- | :---: | :--- | :---: |
+| **1** | Core Refactor & Detection Reliability | `Completed` | `typecheck` · `test` (174/174) · `build` · `cv:bench` (18/18, 0.8867 IoU, 0.04% VLeak, 0 FP) · 5-point Chrome/FF QA | v1.1.0 Stage 1 commit on `main` |
+| **2** | Non-Destructive Pause/Wake & Sub-Pixel `boardRect` | `Pending` | Pending | Pending |
+| **3** | Per-Channel Layouts, Custom Colors & Board Focus Core | `Pending` | Pending | Pending |
+| **4** | Popup & Overlay UX Polish | `Pending` | Pending | Pending |
+| **5** | v1.1.0 Release Polish & Store Packaging | `Pending` | Pending | Pending |
+
 ---
 
 ## Stage Log
@@ -122,3 +132,23 @@ Tracks implementation progress across the locked 5-stage engineering roadmap def
 - [x] **Manual-Only `Clear` & In-Memory Per-Tab HUD Defaults (`popup-view.ts`, `popup.html`, `selection-tool.ts`, `player-controller.ts`):** Scoped `Clear` strictly to manual masks (disabling `Clear` with `"No manual masks to clear"` when 0 manual masks exist) with immediate Auto-Detect re-check so suppressed `AUTO` masks re-attach without reload; kept last-used `+ Add Mask` HUD preferences (`role`, `fillStyle`, `scope`, `autoCropDrag`) in memory per tab with zero storage writes, Redraw non-clobbering, and degraded clamping.
 - [x] **Adjacent Thin-Slit CV Suppression (`src/core/cv/eval-detector.ts`, `temporal.ts`):** Added per-board single-bar capping (`boardIoU >= 0.30` or `containment >= 0.50`) and horizontal proximity conflict suppression (`vOverlap / minH >= 0.45` and `gapX <= max(0.04, maxW * 3)`) in both single-frame NMS and `TemporalEvalTracker` while preserving legitimate multi-board layouts.
 - [x] **v1.0.1 Release Gate:** Bumped version to `1.0.1` across `package.json`, `package-lock.json`, `manifests/manifest.base.json`, `STORE_LISTING.md`, `PRIVACY.md`, and `tests/release-invariants.test.ts`; passed `typecheck`, `test` (161/161 across 20 suites), `cv:bench` (18/18, 0.8867 Mean IoU, 0.04% VLeak, 0 FP), and `package` (verified Chrome, Firefox, and AMO source ZIPs); committed and tagged `v1.0.1` locally on `main`.
+
+
+---
+
+## v1.1.0 Stage Log
+
+### v1.1.0 Stage 1: Core Refactor & Detection Reliability (`Completed`)
+- [x] **Plan Lock (`docs/PLAN.md`, `docs/PROGRESS.md`):** Appended Section 6 (`v1.1.0 Architectural Addendum & Five-Stage Roadmap`) locking Stages 1-5, rejected scope, v1.2.0 backlog, and exit gates, and initialized the v1.1.0 tracking table in `docs/PROGRESS.md`.
+- [x] **Core Orchestrator Refactor (`src/entry/mask-layout-state.ts`, `src/entry/cv-session.ts`, `src/entry/player-controller.ts`):** Extracted `MaskLayoutState` (channel/session/auto mask storage, visible-only overlap deduplication, manual CRUD builders, Share Code assembly) and `CvRuntimeSession` (live CV loop, fast-path ROI batching, multi-board discovery, scene-cut hysteresis, and explicit `rescan()`), reducing `player-controller.ts` from 2,607 lines to 1,791 lines (-816 lines / -31.3%) and eliminating duplicate synchronous initial CV ticks on mount/channel load.
+- [x] **Auto-Mask Reload Bug & Unverified Mask Suppression Fix (`src/core/presets/mask-merge.ts`, `src/entry/mask-layout-state.ts`, `src/entry/cv-session.ts`, `src/ui/popup/popup-view.ts`, `src/platforms/webext/messaging.ts`, `src/entry/content-embed.ts`):**
+  - Scoped overlap deduplication strictly to currently active, visible manual masks (ignoring `hidden: true` and currently unverified `visible === false` manual eval masks across ROI batching, fast-path hits, full-frame detections, rendering, and summaries) so unblocked auto bars lock cleanly and yield immediately with zero duplicate boxes when manual masks become visible again.
+  - Wired wake-on-mutation `cvSession.rescan()` across mask delete, hide (and unhide of verified masks), role/verification/rect update, and manual clear, executing an immediate `"wake"` tick even while `video.paused === true`.
+  - Fixed `scheduleFollowUpScanRefresh()` in `popup-view.ts` so mask mutations (`Eye` hide, `Delete`, `Clear`, role change) reset polling attempts and poll `KB_GET_STATUS` briefly even when `status.maskCount > 0`, stopping early as soon as the mask summary signature or auto-mask count changes.
+  - Added the `KB_RESCAN` message contract and `PlayerController` handler (safe no-op when paused, dormant, or auto-detect is disabled).
+- [x] **Scene-Cut Drop, `lastSceneSignature` & `200 ms` Fast-Confirm (`src/entry/cv-session.ts`, `src/ui/overlay/mask-layer.ts`):**
+  - Fixed the skipped-tick `lastSceneSignature` clobber so gradual multi-tick crossfades still accumulate `sceneDelta >= 18` and wake discovery.
+  - Passed `immediateHide: isSeek || largeSceneChange` into both `VerifiedManualMaskTracker` and `TemporalEvalTracker` for 1-tick drop on hard scene cuts while preserving 2-tick hysteresis on low-delta glitches.
+  - Added a one-shot `200 ms` fast-confirm timer (`FAST_CONFIRM_INTERVAL_MS = 200`) while playing for `hits === 1` candidates and `missedTicks === 1` locked tracks without altering steady-state `600 ms` polling, plus clean cancellation on pause, seek, `rescan()`, route change, suspend, and `dispose()` (along with tracked `MaskLayer` fade-out timer cleanup).
+- [x] **Test Decoupling & Verification (`tests/helpers/mock-dom.ts`, `tests/v101-ux-fixes.test.ts`, `tests/mask-merge.test.ts`, `tests/v110-stage1-reliability.test.ts`):** Moved shared DOM/storage/canvas mocks into `tests/helpers/mock-dom.ts`, removed all private-field `as unknown as` casts in `tests/v101-ux-fixes.test.ts` (preserving 100% of assertions), and added comprehensive break-tests covering all 8 Stage 1 edge cases.
+- [x] **Stage 1 Gate:** Passed `npm run typecheck` (0 errors), `npm test` (174/174 across 22 suites, including 17/17 `core-purity.test.ts`), `npm run build` (`dist/chrome` & `dist/firefox`), `npm run cv:bench` (18/18 recall, 0.8867 Mean IoU, 0.04% VLeak, 0 FP, 18/18 ROI verify), and 5-point Chrome & Firefox manual browser verification; committed v1.1.0 Stage 1 on `main`.
