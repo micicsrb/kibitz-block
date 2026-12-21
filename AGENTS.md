@@ -31,11 +31,13 @@ Every human contributor and AI coding agent working in this repository MUST foll
 ## 3. Strict Stage Gating & Verification Protocol
 
 - **Stay Inside the Active Stage:** Check `docs/PROGRESS.md` for the active stage. Never build or scaffold runtime features belonging to future stages.
-- **Mandatory Stage Completion Checks:** Every implementation stage (Stages 1–5) MUST end by executing and passing all three commands with zero errors:
+- **Mandatory Stage Completion Checks:** Every implementation stage (Stages 1-5) MUST end by executing and passing all required commands with zero errors:
   1. `npm run typecheck`
   2. `npm test`
   3. `npm run build`
-- **5-Point Manual Browser Test Checklist:** At the conclusion of every stage (Stages 1–5), present a crisp, concrete **5-point manual browser test checklist** covering Chrome and Firefox verification steps, then STOP and wait for user confirmation.
+  4. `npm run cv:bench` (whenever CV or detection code is touched)
+- **Intermediate Stage Verification (Stages 1-4):** Run autonomous live Chrome verification via `chrome-devtools-mcp` against `dist/chrome` covering all functional checks for the stage, confirming zero KibitzBlock console errors across the target page, Popup, and MV3 service worker, and capturing/inspecting screenshots. Report the verification results and screenshot observations concisely, then STOP and wait for human sign-off before running `git commit`.
+- **Final Release Verification (Stage 5):** Run all automated checks (including `npm run package`), then present a crisp, concrete **5-point manual browser test checklist** covering both Chrome and Firefox release builds, and STOP awaiting user confirmation before committing or tagging.
 
 ---
 

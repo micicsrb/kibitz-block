@@ -31,6 +31,45 @@ const OVERLAY_STYLES = `
   pointer-events: none;
 }
 
+.kb-focus-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+
+.kb-focus-layer--visible {
+  opacity: 1;
+}
+
+@starting-style {
+  .kb-focus-layer--visible {
+    opacity: 0;
+  }
+}
+
+.kb-focus-panel {
+  position: absolute;
+  pointer-events: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.kb-focus-panel--frosted {
+  background: rgba(14, 17, 23, 0.90);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.kb-focus-frame {
+  position: absolute;
+  pointer-events: none;
+  box-sizing: border-box;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
 .kb-mask {
   position: absolute;
   pointer-events: auto;
@@ -438,6 +477,12 @@ const OVERLAY_STYLES = `
   background: rgba(148, 163, 184, 0.16);
 }
 
+.kb-hud-collapse[hidden],
+.kb-hud-group[hidden],
+.kb-hud-toggle-btn[hidden] {
+  display: none;
+}
+
 .kb-hud-tag {
   font-size: 10.5px;
   font-weight: 700;
@@ -688,6 +733,7 @@ const OVERLAY_STYLES = `
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .kb-focus-layer,
   .kb-mask,
   .kb-hud,
   .kb-hud-toggle-btn,
@@ -703,6 +749,7 @@ const OVERLAY_STYLES = `
 export class ShadowOverlayHost {
   readonly hostElement: HTMLDivElement;
   readonly shadowRoot: ShadowRoot;
+  readonly focusContainer: HTMLDivElement;
   readonly maskContainer: HTMLDivElement;
   readonly guessContainer: HTMLDivElement;
   readonly selectionContainer: HTMLDivElement;
@@ -720,6 +767,11 @@ export class ShadowOverlayHost {
     const styleEl = document.createElement("style");
     styleEl.textContent = OVERLAY_STYLES;
     this.shadowRoot.appendChild(styleEl);
+
+    this.focusContainer = document.createElement("div");
+    this.focusContainer.className = "kb-layer kb-focus-host";
+    this.focusContainer.style.pointerEvents = "none";
+    this.shadowRoot.appendChild(this.focusContainer);
 
     this.maskContainer = document.createElement("div");
     this.maskContainer.className = "kb-layer";

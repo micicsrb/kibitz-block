@@ -376,8 +376,14 @@ export class MaskLayer {
 
     for (const entry of this.entries.values()) {
       const effective = resolveEffectiveFill(entry.mask, this.settings, this.canvasDegraded);
+      const customColor =
+        effective.style === "solid" &&
+        typeof entry.mask.customColor === "string" &&
+        /^#[0-9a-f]{6}$/i.test(entry.mask.customColor.trim())
+          ? entry.mask.customColor.trim().toLowerCase()
+          : "";
       const boardSide = entry.mask.boardSide ?? "auto";
-      const desiredKey = `${this.fillEpoch}:${effective.style}:${effective.solidVariant}:${boardSide}:${entry.mask.rect.x},${entry.mask.rect.y},${entry.mask.rect.w},${entry.mask.rect.h}`;
+      const desiredKey = `${this.fillEpoch}:${effective.style}:${effective.solidVariant}:${customColor}:${boardSide}:${entry.mask.rect.x},${entry.mask.rect.y},${entry.mask.rect.w},${entry.mask.rect.h}`;
 
       if (!forceResample && entry.fillKey === desiredKey) {
         continue;
@@ -390,7 +396,7 @@ export class MaskLayer {
       }
 
       if (effective.style === "solid") {
-        this.applySolidFill(entry, DEFAULT_SOLID_COLORS[effective.solidVariant]);
+        this.applySolidFill(entry, customColor || DEFAULT_SOLID_COLORS[effective.solidVariant]);
         entry.fillKey = desiredKey;
         continue;
       }

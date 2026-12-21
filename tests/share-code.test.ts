@@ -25,7 +25,7 @@ describe("KB1: Preset Share Code codec", () => {
       schemaVersion: 1,
       platform: "youtube",
       channelId: "@gothamchess",
-      displayName: "GothamChess — Café ±",
+      displayName: "GothamChess · Café ±",
       variants: [
         {
           id: "v1",
@@ -253,5 +253,160 @@ describe("KB1: Preset Share Code codec", () => {
       ],
     });
     expect(decodeShareCode(badHidden).ok).toBe(false);
+  });
+
+  it("strips empty variants on encode, rejects all-empty payloads, and round-trips customColor and manualBoardRect", () => {
+    const preset: ChannelPreset = {
+      schemaVersion: 1,
+      platform: "youtube",
+      channelId: "@gothamchess",
+      displayName: "GothamChess",
+      updatedAt: 1730000000000,
+      activeVariantId: "v2",
+      variants: [
+        {
+          id: "v1",
+          name: "Empty Studio",
+          masks: [],
+        },
+        {
+          id: "v2",
+          name: "Main Broadcast",
+          manualBoardRect: { x: 0.12, y: 0.06, w: 0.52, h: 0.86 },
+          masks: [
+            {
+              id: "m1",
+              rect: { x: 0.04, y: 0.06, w: 0.025, h: 0.86 },
+              role: "eval",
+              style: "solid",
+              customColor: "#2B3C4D",
+            },
+          ],
+        },
+      ],
+    };
+
+    const sharePayload = channelPresetToSharePayload(preset);
+    expect(sharePayload.variants).toHaveLength(1);
+    expect(sharePayload.variants[0]!.id).toBe("v2");
+
+    // encodeShareCode also strips empty variants even if passed directly in payload.
+    const code = encodeShareCode({
+      schemaVersion: 1,
+      platform: "youtube",
+      channelId: "@gothamchess",
+      variants: preset.variants,
+    });
+    const decoded = decodeShareCode(code);
+    expect(decoded.ok).toBe(true);
+    if (decoded.ok) {
+      expect(decoded.payload.schemaVersion).toBe(1);
+      expect(decoded.payload.variants).toHaveLength(1);
+      const v = decoded.payload.variants[0]!;
+      expect(v.id).toBe("v2");
+      expect(v.manualBoardRect).toEqual({ x: 0.12, y: 0.06, w: 0.52, h: 0.86 });
+      expect(v.masks[0]!.customColor).toBe("#2b3c4d");
+      expect(v.masks[0]!.solidVariant).toBe("slate");
+    }
+
+    // All-empty variants must throw on encode.
+    expect(() =>
+      encodeShareCode({
+        schemaVersion: 1,
+        variants: [
+          { id: "v1", name: "Empty 1", masks: [] },
+          { id: "v2", name: "Empty 2", masks: [] },
+        ],
+      }),
+    ).toThrow(/empty/i);
+
+    // Decoder still strictly rejects empty variants (v1.0.1 invariant).
+    const forgedEmpty = makeRawKb1({
+      schemaVersion: 1,
+      variants: [{ id: "v1", name: "Empty", masks: [] }],
+    });
+    expect(decodeShareCode(forgedEmpty).ok).toBe(false);
+
+    // Reject invalid customColor, alpha hex, non-solid customColor, hex in solidVariant, and OOB manualBoardRect.
+    const badAlphaColor = makeRawKb1({
+      schemaVersion: 1,
+      variants: [
+        {
+          id: "v1",
+          name: "Bad Color",
+          masks: [
+            {
+              id: "m1",
+              rect: { x: 0.1, y: 0.1, w: 0.03, h: 0.8 },
+              role: "eval",
+              style: "solid",
+              solidVariant: "slate",
+              customColor: "#12345680",
+            },
+          ],
+        },
+      ],
+    });
+    expect(decodeShareCode(badAlphaColor).ok).toBe(false);
+
+    const colorOnSampled = makeRawKb1({
+      schemaVersion: 1,
+      variants: [
+        {
+          id: "v1",
+          name: "Color On Sampled",
+          masks: [
+            {
+              id: "m1",
+              rect: { x: 0.1, y: 0.1, w: 0.03, h: 0.8 },
+              role: "eval",
+              style: "sampled",
+              customColor: "#123456",
+            },
+          ],
+        },
+      ],
+    });
+    expect(decodeShareCode(colorOnSampled).ok).toBe(false);
+
+    const hexInSolidVariant = makeRawKb1({
+      schemaVersion: 1,
+      variants: [
+        {
+          id: "v1",
+          name: "Hex In SolidVariant",
+          masks: [
+            {
+              id: "m1",
+              rect: { x: 0.1, y: 0.1, w: 0.03, h: 0.8 },
+              role: "eval",
+              style: "solid",
+              solidVariant: "#123456",
+            },
+          ],
+        },
+      ],
+    });
+    expect(decodeShareCode(hexInSolidVariant).ok).toBe(false);
+
+    const badManualBoardRect = makeRawKb1({
+      schemaVersion: 1,
+      variants: [
+        {
+          id: "v1",
+          name: "Bad Board Rect",
+          manualBoardRect: { x: 0.8, y: 0.1, w: 0.5, h: 0.8 },
+          masks: [
+            {
+              id: "m1",
+              rect: { x: 0.1, y: 0.1, w: 0.03, h: 0.8 },
+              role: "eval",
+              style: "sampled",
+            },
+          ],
+        },
+      ],
+    });
+    expect(decodeShareCode(badManualBoardRect).ok).toBe(false);
   });
 });

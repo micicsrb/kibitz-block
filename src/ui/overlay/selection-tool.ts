@@ -32,6 +32,7 @@ import {
 
 export type SelectionSaveScope = "channel" | "video";
 export type ReplaceMaskScope = "channel" | "session";
+export type SelectionMode = "mask" | "board";
 
 export interface SelectionCommit {
   rect: NormalizedRect;
@@ -47,6 +48,8 @@ export interface SelectionCommit {
 }
 
 export interface SelectionStartOptions {
+  /** Selection mode ("mask" default, or "board" for manual Board Focus drag selection). */
+  mode?: SelectionMode;
   channelId: string | null;
   canvasDegraded: boolean;
   role?: MaskRole;
@@ -65,12 +68,15 @@ export interface SelectionToolCallbacks {
   getContentRect: () => PixelRect | null;
   captureFrame: () => FrameBuffer | null;
   onCommit: (commit: SelectionCommit) => void;
+  onBoardCommit?: (rect: NormalizedRect, scope: SelectionSaveScope) => void;
   onCancel: () => void;
 }
 
 const HOVER_THROTTLE_MS = 100; // ~10 fps hover preview
 const DRAG_THRESHOLD_PX = 5;
 const MIN_DRAG_NORMALIZED = 0.004;
+const MIN_BOARD_DRAG_NORMALIZED = 0.04;
+const BOARD_PICK_HINT = "Drag across the chessboard to set Board Focus area · Esc to cancel";
 const HUD_MARGIN_PX = 8;
 const NARROW_HUD_AUTOCOLLAPSE_WIDTH = 520;
 
@@ -83,6 +89,9 @@ export class SelectionTool {
   private hud: HTMLDivElement;
   private gripBtn: HTMLButtonElement;
   private controlsWrap: HTMLDivElement;
+  private roleGroup: HTMLDivElement;
+  private styleGroup: HTMLDivElement;
+  private scopeGroup: HTMLDivElement;
   private chipLabel: HTMLSpanElement;
   private redrawTag: HTMLSpanElement;
   private roleButtons: Record<UiRole, HTMLButtonElement>;
@@ -95,6 +104,7 @@ export class SelectionTool {
   private hintEl: HTMLDivElement;
 
   private active = false;
+  private mode: SelectionMode = "mask";
   private canvasDegraded = false;
   private autoCropDrag = false;
   private saveScope: SelectionSaveScope = "channel";
@@ -150,30 +160,30 @@ export class SelectionTool {
     this.redrawTag.hidden = true;
 
     // Inline segmented pill group: Role (Eval / Other)
-    const roleGroup = document.createElement("div");
-    roleGroup.className = "kb-hud-group";
-    roleGroup.setAttribute("role", "group");
-    roleGroup.setAttribute("aria-label", "Mask role");
+    this.roleGroup = document.createElement("div");
+    this.roleGroup.className = "kb-hud-group";
+    this.roleGroup.setAttribute("role", "group");
+    this.roleGroup.setAttribute("aria-label", "Mask role");
 
     const evalRoleBtn = this.createSegButton("Eval", "Mask role: Eval bar");
     const otherRoleBtn = this.createSegButton("Other", "Mask role: Other (engine lines or box)");
-    roleGroup.append(evalRoleBtn, otherRoleBtn);
+    this.roleGroup.append(evalRoleBtn, otherRoleBtn);
     this.roleButtons = {
       eval: evalRoleBtn,
       lines: otherRoleBtn,
     };
 
     // Inline segmented pill group: Style (Match / Slate / Black / Blur)
-    const styleGroup = document.createElement("div");
-    styleGroup.className = "kb-hud-group";
-    styleGroup.setAttribute("role", "group");
-    styleGroup.setAttribute("aria-label", "Mask style");
+    this.styleGroup = document.createElement("div");
+    this.styleGroup.className = "kb-hud-group";
+    this.styleGroup.setAttribute("role", "group");
+    this.styleGroup.setAttribute("aria-label", "Mask style");
 
     const autoFillBtn = this.createSegButton("Match", "Mask style: Match surrounding rim");
     const slateFillBtn = this.createSegButton("Slate", "Mask style: Flat Dark Slate");
     const blackFillBtn = this.createSegButton("Black", "Mask style: Solid Black");
     const blurFillBtn = this.createSegButton("Blur", "Mask style: Frosted Blur (Other masks only)");
-    styleGroup.append(autoFillBtn, slateFillBtn, blackFillBtn, blurFillBtn);
+    this.styleGroup.append(autoFillBtn, slateFillBtn, blackFillBtn, blurFillBtn);
     this.fillButtons = {
       auto: autoFillBtn,
       slate: slateFillBtn,
@@ -182,14 +192,14 @@ export class SelectionTool {
     };
 
     // Inline segmented pill group: Save scope (Channel / Video)
-    const scopeGroup = document.createElement("div");
-    scopeGroup.className = "kb-hud-group";
-    scopeGroup.setAttribute("role", "group");
-    scopeGroup.setAttribute("aria-label", "Save scope");
+    this.scopeGroup = document.createElement("div");
+    this.scopeGroup.className = "kb-hud-group";
+    this.scopeGroup.setAttribute("role", "group");
+    this.scopeGroup.setAttribute("aria-label", "Save scope");
 
     this.channelBtn = this.createSegButton("Channel", "Save mask to channel");
     this.videoBtn = this.createSegButton("Video", "Save mask for this video only");
-    scopeGroup.append(this.channelBtn, this.videoBtn);
+    this.scopeGroup.append(this.channelBtn, this.videoBtn);
 
     // Compact opt-in toggle for auto-fitting dragged boxes to high-contrast edges (default OFF).
     this.autoCropBtn = document.createElement("button");
@@ -205,9 +215,9 @@ export class SelectionTool {
 
     this.controlsWrap.append(
       this.redrawTag,
-      roleGroup,
-      styleGroup,
-      scopeGroup,
+      this.roleGroup,
+      this.styleGroup,
+      this.scopeGroup,
       this.autoCropBtn,
     );
 
@@ -235,8 +245,8 @@ export class SelectionTool {
 
     this.hud.append(
       this.gripBtn,
-      this.controlsWrap,
       this.chipLabel,
+      this.controlsWrap,
       this.cancelBtn,
       this.collapseBtn,
       this.hintEl,
@@ -346,11 +356,16 @@ export class SelectionTool {
     return this.active;
   }
 
+  getMode(): SelectionMode {
+    return this.mode;
+  }
+
   start(options: SelectionStartOptions): void {
     this.active = true;
+    this.mode = options.mode === "board" ? "board" : "mask";
     this.canvasDegraded = options.canvasDegraded;
-    this.replaceMaskId = options.replaceMaskId;
-    this.replaceScope = options.replaceScope;
+    this.replaceMaskId = this.mode === "mask" ? options.replaceMaskId : undefined;
+    this.replaceScope = this.mode === "mask" ? options.replaceScope : undefined;
     this.pointerDown = false;
     this.pointerId = null;
     this.isDragging = false;
@@ -359,17 +374,32 @@ export class SelectionTool {
     this.lastSnapPreviewRect = null;
     this.lastHoverTimestamp = 0;
 
-    const isRedraw = Boolean(options.replaceMaskId);
-    this.redrawTag.hidden = !isRedraw;
-    this.chipLabel.textContent = isRedraw ? "Redraw" : "Mask";
+    const isBoardMode = this.mode === "board";
+    const isRedraw = !isBoardMode && Boolean(options.replaceMaskId);
+    this.hud.setAttribute(
+      "aria-label",
+      isBoardMode ? "Board Focus selection controls" : "Mask selection controls",
+    );
 
-    const initialRole: UiRole = toUiRoleValue(options.role);
-    const safeStyle = sanitizeMaskStyle(initialRole, options.style ?? "sampled");
-    const rawInitialFill = toFillChoice(safeStyle, options.solidVariant ?? "slate");
-    this.selectedFill =
-      options.canvasDegraded && rawInitialFill === "auto" ? "slate" : rawInitialFill;
-    this.setRole(initialRole);
-    this.setAutoCropDrag(Boolean(options.autoCropDrag) && !options.canvasDegraded);
+    this.redrawTag.hidden = !isRedraw;
+    this.roleGroup.hidden = isBoardMode;
+    this.styleGroup.hidden = isBoardMode;
+    this.scopeGroup.hidden = false;
+    this.autoCropBtn.hidden = isBoardMode;
+    this.collapseBtn.hidden = isBoardMode;
+    this.chipLabel.textContent = isBoardMode ? "Board Focus" : isRedraw ? "Redraw" : "Mask";
+
+    if (!isBoardMode) {
+      const initialRole: UiRole = toUiRoleValue(options.role);
+      const safeStyle = sanitizeMaskStyle(initialRole, options.style ?? "sampled");
+      const rawInitialFill = toFillChoice(safeStyle, options.solidVariant ?? "slate");
+      this.selectedFill =
+        options.canvasDegraded && rawInitialFill === "auto" ? "slate" : rawInitialFill;
+      this.setRole(initialRole);
+      this.setAutoCropDrag(Boolean(options.autoCropDrag) && !options.canvasDegraded);
+    } else {
+      this.setAutoCropDrag(false);
+    }
 
     if (isRedraw) {
       const targetScope: SelectionSaveScope =
@@ -380,12 +410,22 @@ export class SelectionTool {
     } else if (options.channelId && !options.forceVideoScope) {
       this.channelBtn.disabled = false;
       this.videoBtn.disabled = false;
-      this.channelBtn.setAttribute("aria-label", `Save mask to ${options.channelId}`);
+      this.channelBtn.setAttribute(
+        "aria-label",
+        isBoardMode
+          ? `Save Board Focus area to ${options.channelId}`
+          : `Save mask to ${options.channelId}`,
+      );
       this.setSaveScope(options.scope === "video" ? "video" : "channel");
     } else {
       this.channelBtn.disabled = true;
       this.videoBtn.disabled = false;
-      this.channelBtn.setAttribute("aria-label", "Save mask to channel (unavailable)");
+      this.channelBtn.setAttribute(
+        "aria-label",
+        isBoardMode
+          ? "Save Board Focus area to channel (unavailable)"
+          : "Save mask to channel (unavailable)",
+      );
       this.setSaveScope("video");
     }
 
@@ -394,9 +434,15 @@ export class SelectionTool {
     this.hidePreview();
     this.resetHudPosition();
     this.backdrop.hidden = false;
-    const isNarrow =
-      this.backdrop.clientWidth > 0 && this.backdrop.clientWidth < NARROW_HUD_AUTOCOLLAPSE_WIDTH;
-    this.setHudCollapsed(isNarrow);
+    if (isBoardMode) {
+      this.hudCollapsed = false;
+      this.controlsWrap.hidden = false;
+      this.chipLabel.hidden = false;
+    } else {
+      const isNarrow =
+        this.backdrop.clientWidth > 0 && this.backdrop.clientWidth < NARROW_HUD_AUTOCOLLAPSE_WIDTH;
+      this.setHudCollapsed(isNarrow);
+    }
     this.updateHudGhostState();
     window.addEventListener("keydown", this.handleKeyDown, { capture: true });
     window.addEventListener("resize", this.handleWindowResize, { passive: true });
@@ -423,16 +469,23 @@ export class SelectionTool {
         this.setFill("slate");
       }
       if (this.active) {
-        this.showHint("Drag to draw box (snap unavailable)", "warn");
+        this.showHint(
+          this.mode === "board" ? BOARD_PICK_HINT : "Drag to draw box (snap unavailable)",
+          this.mode === "board" ? "info" : "warn",
+        );
       }
     } else if (this.active) {
-      this.showHint("Drag for exact box · Click to snap", "info");
+      this.showHint(
+        this.mode === "board" ? BOARD_PICK_HINT : "Drag for exact box · Click to snap",
+        "info",
+      );
     }
   }
 
   stop(): void {
     if (!this.active) return;
     this.active = false;
+    this.mode = "mask";
     this.replaceMaskId = undefined;
     this.replaceScope = undefined;
     this.pointerDown = false;
@@ -732,8 +785,8 @@ export class SelectionTool {
       return;
     }
 
-    // Idle hover: throttled (~10 fps) live Click-to-Snap preview outline.
-    if (this.canvasDegraded) {
+    // Idle hover: throttled (~10 fps) live Click-to-Snap preview outline (disabled in board mode).
+    if (this.mode === "board" || this.canvasDegraded) {
       this.lastSnapPreviewRect = null;
       this.hidePreview();
       return;
@@ -807,6 +860,36 @@ export class SelectionTool {
     const contentRect = this.callbacks.getContentRect();
     if (!contentRect) {
       this.showHint("Video not ready yet. Wait for playback.");
+      return;
+    }
+
+    if (this.mode === "board") {
+      if (!wasDragging) {
+        this.hidePreview();
+        this.showHint("Drag across the chessboard to set Board Focus area.", "warn");
+        return;
+      }
+
+      const rawRect = projectCssBoxToNormalizedRect(
+        this.dragStart.x,
+        this.dragStart.y,
+        pt.x,
+        pt.y,
+        contentRect,
+      );
+      if (
+        !rawRect ||
+        rawRect.w < MIN_BOARD_DRAG_NORMALIZED ||
+        rawRect.h < MIN_BOARD_DRAG_NORMALIZED
+      ) {
+        this.hidePreview();
+        this.showHint("Selection too small. Drag across the full chessboard.", "warn");
+        return;
+      }
+
+      const scope = this.saveScope;
+      this.stop();
+      this.callbacks.onBoardCommit?.(rawRect, scope);
       return;
     }
 

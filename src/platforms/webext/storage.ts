@@ -28,11 +28,44 @@ export const SETTINGS_STORAGE_KEY = "settings:v1";
 export const PRESET_KEY_PREFIX = "preset:v1:";
 export const ROI_CACHE_KEY_PREFIX = "cache:v1:";
 export const MAX_CACHED_ROI_CHANNELS = 100;
+export const SYNC_QUOTA_BYTES_PER_ITEM = 8_192;
 const ROI_CACHE_TOUCH_INTERVAL_MS = 60 * 60 * 1000;
 const FIRST_RUN_TOAST_KEY = "firstRunToastShown";
 const LAST_CANVAS_PROBE_KEY = "lastCanvasProbe";
 
 let settingsWriteQueue: Promise<unknown> = Promise.resolve();
+
+function utf8ByteLength(str: string): number {
+  let bytes = 0;
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+/**
+ * Compute UTF-8 byte size of a storage.sync item (key + JSON-serialized value),
+ * matching Chromium's QUOTA_BYTES_PER_ITEM (8,192 bytes) limit.
+ */
+export function estimateSyncItemBytes(key: string, value: unknown): number {
+  const serialized = JSON.stringify(value) ?? "";
+  return utf8ByteLength(key) + utf8ByteLength(serialized);
+}
 
 export async function loadSettings(): Promise<UserSettings> {
   try {
@@ -108,16 +141,20 @@ export async function loadChannelPreset(
 
 /**
  * Save a validated ChannelPreset to storage.sync.
- * Returns the normalized preset on success, or null if invalid or rejected by quota/rate limits.
+ * Returns the normalized preset on success, or null if invalid, over per-item sync quota,
+ * or rejected by quota/rate limits.
  */
 export async function saveChannelPreset(preset: ChannelPreset): Promise<ChannelPreset | null> {
   const normalized = normalizeChannelPreset(preset);
   if (!normalized) {
     return null;
   }
+  const key = createChannelPresetKey(normalized.platform, normalized.channelId);
+  if (estimateSyncItemBytes(key, normalized) > SYNC_QUOTA_BYTES_PER_ITEM) {
+    return null;
+  }
   try {
     const ext = getExtApi();
-    const key = createChannelPresetKey(normalized.platform, normalized.channelId);
     await ext.storage.sync.set({ [key]: normalized });
     return normalized;
   } catch {

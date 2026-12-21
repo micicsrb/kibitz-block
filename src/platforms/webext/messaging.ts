@@ -9,6 +9,7 @@ import type {
   ActivationMode,
   CanvasProbeStatus,
   ChannelRule,
+  LayoutSummary,
   MaskFillStyle,
   MaskRole,
   PlatformId,
@@ -32,6 +33,7 @@ export interface MaskSummary {
   role: MaskRole;
   style: MaskFillStyle;
   solidVariant?: SolidColorVariant;
+  customColor?: string;
   scope: MaskScope;
   verificationMode?: "verified" | "static";
   label?: string;
@@ -66,6 +68,11 @@ export interface PageStatus {
   defaultSolidVariant: SolidColorVariant;
   settings: UserSettings;
   shareCode: string | null;
+  activeVariantId: string | null;
+  layouts: LayoutSummary[];
+  boardFocusEnabled: boolean;
+  boardFocusActive: boolean;
+  hasManualBoardRect: boolean;
 }
 
 export type PopupToContentMessage =
@@ -83,15 +90,23 @@ export type PopupToContentMessage =
       type: "KB_UPDATE_MASK";
       maskId: string;
       scope: MaskScope;
-      role: MaskRole;
-      style: MaskFillStyle;
+      role?: MaskRole;
+      style?: MaskFillStyle;
       solidVariant?: SolidColorVariant;
+      customColor?: string | null;
     }
   | { type: "KB_TOGGLE_MASK_HIDDEN"; maskId: string; scope: MaskScope; hidden: boolean }
   | { type: "KB_HIGHLIGHT_MASK"; maskId: string | null }
   | { type: "KB_DELETE_MASK"; maskId: string; scope: "channel" | "session" }
   | { type: "KB_CLEAR_CHANNEL_MASKS" }
   | { type: "KB_RESCAN" }
+  | { type: "KB_SWITCH_LAYOUT"; variantId: string }
+  | { type: "KB_CREATE_LAYOUT"; name: string }
+  | { type: "KB_RENAME_LAYOUT"; variantId: string; name: string }
+  | { type: "KB_DELETE_LAYOUT"; variantId: string }
+  | { type: "KB_SET_BOARD_FOCUS"; enabled: boolean }
+  | { type: "KB_START_BOARD_PICK"; scope: "channel" | "video" }
+  | { type: "KB_CLEAR_BOARD_RECT" }
   | { type: "KB_TOGGLE_TAB_ACTIVE" }
   | { type: "KB_SET_CHANNEL_RULE"; rule: ChannelRule | null }
   | { type: "KB_UPDATE_SETTINGS"; patch: Partial<UserSettings> };
@@ -117,6 +132,13 @@ const POPUP_MESSAGE_TYPES = new Set<PopupToContentMessage["type"]>([
   "KB_DELETE_MASK",
   "KB_CLEAR_CHANNEL_MASKS",
   "KB_RESCAN",
+  "KB_SWITCH_LAYOUT",
+  "KB_CREATE_LAYOUT",
+  "KB_RENAME_LAYOUT",
+  "KB_DELETE_LAYOUT",
+  "KB_SET_BOARD_FOCUS",
+  "KB_START_BOARD_PICK",
+  "KB_CLEAR_BOARD_RECT",
   "KB_TOGGLE_TAB_ACTIVE",
   "KB_SET_CHANNEL_RULE",
   "KB_UPDATE_SETTINGS",

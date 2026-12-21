@@ -18,11 +18,16 @@ export interface PeekControllerOptions {
   /** Invoked when `resolveHotkeyAction()` returns `{ kind: "guess", maskId }`. */
   onGuessHotkey: (maskId: string) => void;
   onPeekStateChange: (peeking: ReadonlySet<string>) => void;
+  /** Optional callback invoked when Board Focus peek state changes. */
+  onFocusPeekChange?: (peeking: boolean) => void;
 }
 
 export class PeekController {
   private options: PeekControllerOptions;
   private keyHeldIds: ReadonlySet<string> | null = null;
+  private focusKeyHeld = false;
+  private focusTimedTimer: number | null = null;
+  private lastEmittedFocusPeeking = false;
   private timedTimers = new Map<string, number>();
   private hoverDwellTimers = new Map<string, number>();
   private hoverActiveIds = new Set<string>();
@@ -39,17 +44,36 @@ export class PeekController {
           this.options.onGuessHotkey(action.maskId);
           return true;
         }
-        if (action.kind === "peek" && action.maskIds.length > 0) {
-          this.keyHeldIds = new Set(action.maskIds);
-          this.emit();
+        if (action.kind === "peek") {
+          const wantsMasks = action.maskIds.length > 0;
+          const wantsFocus = action.peekBoardFocus === true;
+          if (!wantsMasks && !wantsFocus) {
+            return false;
+          }
+          if (wantsMasks) {
+            this.keyHeldIds = new Set(action.maskIds);
+            this.emit();
+          }
+          if (wantsFocus) {
+            this.focusKeyHeld = true;
+            this.emitFocusPeek();
+          }
           return true;
         }
         return false;
       },
       onHoldEnd: () => {
-        if (this.keyHeldIds === null) return;
-        this.keyHeldIds = null;
-        this.emit();
+        const hadMasks = this.keyHeldIds !== null;
+        const hadFocus = this.focusKeyHeld;
+        if (!hadMasks && !hadFocus) return;
+        if (hadMasks) {
+          this.keyHeldIds = null;
+          this.emit();
+        }
+        if (hadFocus) {
+          this.focusKeyHeld = false;
+          this.emitFocusPeek();
+        }
       },
     });
   }
@@ -62,11 +86,40 @@ export class PeekController {
     );
   }
 
+  isFocusPeeking(): boolean {
+    return this.focusKeyHeld || this.focusTimedTimer !== null;
+  }
+
+  /**
+   * Temporarily fade Board Focus surround panels and automatically restore after `durationMs`
+   * (defaults to UserSettings.peekDurationMs).
+   */
+  triggerTimedFocusPeek(durationMs?: number): void {
+    if (!this.options.isEligible()) return;
+
+    if (this.focusTimedTimer !== null) {
+      window.clearTimeout(this.focusTimedTimer);
+      this.focusTimedTimer = null;
+    }
+
+    const duration = Math.max(500, durationMs ?? this.options.getPeekDurationMs());
+    this.focusTimedTimer = window.setTimeout(() => {
+      this.focusTimedTimer = null;
+      this.emitFocusPeek();
+    }, duration);
+
+    this.emitFocusPeek();
+  }
+
   /**
    * Reveal a single mask and automatically re-hide it after `durationMs`
    * (defaults to UserSettings.peekDurationMs).
    */
-  triggerTimedPeek(maskId: string, durationMs?: number): void {
+  triggerTimedPeek(
+    maskId: string,
+    durationMs?: number,
+    options?: { peekBoardFocus?: boolean },
+  ): void {
     if (!this.options.isEligible()) return;
 
     const existing = this.timedTimers.get(maskId);
@@ -82,6 +135,10 @@ export class PeekController {
 
     this.timedTimers.set(maskId, timerId);
     this.emit();
+
+    if (options?.peekBoardFocus) {
+      this.triggerTimedFocusPeek(duration);
+    }
   }
 
   /**
@@ -130,6 +187,11 @@ export class PeekController {
 
   reset(): void {
     this.keyHeldIds = null;
+    this.focusKeyHeld = false;
+    if (this.focusTimedTimer !== null) {
+      window.clearTimeout(this.focusTimedTimer);
+      this.focusTimedTimer = null;
+    }
     for (const timerId of this.timedTimers.values()) {
       window.clearTimeout(timerId);
     }
@@ -140,6 +202,7 @@ export class PeekController {
     this.hoverDwellTimers.clear();
     this.hoverActiveIds.clear();
     this.emit();
+    this.emitFocusPeek();
   }
 
   dispose(): void {
@@ -158,5 +221,12 @@ export class PeekController {
       ids.add(id);
     }
     this.options.onPeekStateChange(ids);
+  }
+
+  private emitFocusPeek(): void {
+    const next = this.isFocusPeeking();
+    if (next === this.lastEmittedFocusPeeking) return;
+    this.lastEmittedFocusPeeking = next;
+    this.options.onFocusPeekChange?.(next);
   }
 }

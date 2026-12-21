@@ -2,21 +2,30 @@
  * Stateful manual/auto mask layout coordinator extracted from PlayerController.
  * Copyright (C) 2026 micicsrb and KibitzBlock contributors
  *
- * Owns channel presets, ephemeral session masks, auto-detected masks, style overrides,
- * auto mute slots, suppressed auto rects, visible-only overlap deduplication, manual
- * mask CRUD state builders, and Share Code export payload assembly.
+ * Owns channel presets (scoped to activeVariantId), per-channel layout CRUD builders,
+ * ephemeral session masks, session/channel manual board rects, auto-detected masks,
+ * style/color overrides, auto mute slots, suppressed auto rects, visible-only overlap
+ * deduplication, and backward-compatible Share Code export payload assembly.
  */
 
 import type { TrackedEvalBar } from "../core/cv/temporal.js";
+import { normalizeRect } from "../core/geometry/content-rect.js";
 import {
   filterOverlappingAutoMasks,
   rectsOverlapForMaskDedupe,
   resolveMaskVerificationMode,
 } from "../core/presets/mask-merge.js";
-import { sanitizeMaskStyle, updateMaskDefinition } from "../core/presets/schema.js";
+import {
+  MAX_MASKS_PER_USER_LAYOUT,
+  MAX_USER_LAYOUTS_PER_CHANNEL,
+  normalizeOpaqueHexColor,
+  sanitizeMaskStyle,
+  updateMaskDefinition,
+} from "../core/presets/schema.js";
 import { encodeShareCode } from "../core/presets/share-code.js";
 import type {
   ChannelPreset,
+  LayoutSummary,
   LayoutVariant,
   MaskDefinition,
   MaskFillStyle,
@@ -29,10 +38,13 @@ import type {
 import type { ChannelInfo } from "../platforms/adapter.js";
 import type { MaskSummary } from "../platforms/webext/messaging.js";
 
+const MAX_LAYOUT_NAME_LENGTH = 64;
+
 export interface TaggedManualMask {
   mask: MaskDefinition;
   rawMaskId: string;
   variantIndex?: number;
+  variantId?: string;
   scope: "channel" | "session";
   verificationMode: "verified" | "static";
 }
@@ -42,6 +54,7 @@ export interface AutoMaskStyleOverride {
   rect: NormalizedRect;
   style: MaskFillStyle;
   solidVariant?: SolidColorVariant;
+  customColor?: string | null;
 }
 
 export interface AutoSlotRef {
@@ -53,6 +66,7 @@ export interface MaskUpdatePatch {
   role?: MaskRole;
   style?: MaskFillStyle;
   solidVariant?: SolidColorVariant;
+  customColor?: string | null;
   rect?: NormalizedRect;
   verificationMode?: "verified" | "static";
   boardSide?: "left" | "right" | null;
@@ -73,6 +87,28 @@ export interface ManualMaskDeleteResult {
   shouldDeletePreset: boolean;
 }
 
+export interface ActiveMasksClearResult {
+  clearedCount: number;
+  nextPreset: ChannelPreset | null;
+  shouldDeletePreset: boolean;
+}
+
+export type PresetBuildResult =
+  | { ok: true; preset: ChannelPreset }
+  | { ok: false; error: string };
+
+export type LayoutSwitchResult =
+  | { ok: true; preset: ChannelPreset; changed: boolean }
+  | { ok: false; error: string };
+
+export type LayoutCreateResult =
+  | { ok: true; preset: ChannelPreset; createdVariantId: string }
+  | { ok: false; error: string };
+
+export type PresetUpdateOrDeleteResult =
+  | { ok: true; nextPreset: ChannelPreset | null; shouldDeletePreset: boolean }
+  | { ok: false; error: string };
+
 export interface ShareCodeExportOptions {
   platform: PlatformId;
   channelId: string | null;
@@ -86,9 +122,39 @@ function rectsEqual(a: NormalizedRect, b: NormalizedRect): boolean {
   return a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
 }
 
+function isDefaultLayoutName(name: string): boolean {
+  return name === "Manual" || name === "Default";
+}
+
+function sanitizeRawLayoutName(rawName: string): string {
+  return rawName.trim().replace(/\s+/g, " ").slice(0, MAX_LAYOUT_NAME_LENGTH);
+}
+
+function deduplicateLayoutName(baseName: string, takenNames: readonly string[]): string {
+  const takenLower = new Set(takenNames.map((n) => n.trim().toLowerCase()));
+  const cleanBase = baseName.slice(0, MAX_LAYOUT_NAME_LENGTH);
+  if (!takenLower.has(cleanBase.toLowerCase())) {
+    return cleanBase;
+  }
+
+  let suffixNum = 2;
+  while (suffixNum < 1000) {
+    const suffix = ` (${suffixNum})`;
+    const truncated = cleanBase.slice(0, Math.max(1, MAX_LAYOUT_NAME_LENGTH - suffix.length)).trimEnd();
+    const candidate = `${truncated}${suffix}`;
+    if (!takenLower.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+    suffixNum += 1;
+  }
+
+  return `${cleanBase.slice(0, MAX_LAYOUT_NAME_LENGTH - 5)} (${Date.now() % 1000})`;
+}
+
 export class MaskLayoutState {
   private channelPreset: ChannelPreset | null = null;
   private sessionMasks: MaskDefinition[] = [];
+  private sessionManualBoardRect: NormalizedRect | null = null;
   private autoMasks: MaskDefinition[] = [];
   private autoMaskStyleOverrides: AutoMaskStyleOverride[] = [];
   private mutedAutoSlots: AutoSlotRef[] = [];
@@ -97,6 +163,7 @@ export class MaskLayoutState {
   resetRouteState(): void {
     this.channelPreset = null;
     this.sessionMasks = [];
+    this.sessionManualBoardRect = null;
     this.autoMasks = [];
     this.autoMaskStyleOverrides = [];
     this.mutedAutoSlots = [];
@@ -111,12 +178,48 @@ export class MaskLayoutState {
     this.channelPreset = preset;
   }
 
+  getActiveVariant(): LayoutVariant | null {
+    const idx = this.resolveActiveVariantIndex();
+    if (idx < 0 || !this.channelPreset) return null;
+    return this.channelPreset.variants[idx] ?? null;
+  }
+
+  getActiveVariantId(): string | null {
+    return this.getActiveVariant()?.id ?? null;
+  }
+
+  getLayoutsSummary(): LayoutSummary[] {
+    if (!this.channelPreset || this.channelPreset.variants.length === 0) {
+      return [];
+    }
+    const activeIdx = this.resolveActiveVariantIndex();
+    return this.channelPreset.variants.map((variant, idx) => ({
+      id: variant.id,
+      name: variant.name,
+      maskCount: variant.masks.length,
+      active: idx === activeIdx,
+      hasManualBoardRect: Boolean(variant.manualBoardRect),
+    }));
+  }
+
   getSessionMasks(): readonly MaskDefinition[] {
     return this.sessionMasks;
   }
 
   addSessionMask(mask: MaskDefinition): void {
     this.sessionMasks = [...this.sessionMasks, mask];
+  }
+
+  getSessionManualBoardRect(): NormalizedRect | null {
+    return this.sessionManualBoardRect;
+  }
+
+  setSessionManualBoardRect(rect: NormalizedRect | null): void {
+    this.sessionManualBoardRect = rect ? normalizeRect(rect) : null;
+  }
+
+  getEffectiveManualBoardRect(): NormalizedRect | null {
+    return this.sessionManualBoardRect ?? this.getActiveVariant()?.manualBoardRect ?? null;
   }
 
   getAutoMasks(): readonly MaskDefinition[] {
@@ -148,22 +251,46 @@ export class MaskLayoutState {
     return this.autoMasks.some((mask) => mask.id === maskId);
   }
 
+  /**
+   * Returns true if ANY saved variant in channelPreset contains masks or a manualBoardRect,
+   * so switching to an empty layout on a saved channel never drops Smart Auto recognition.
+   */
   hasChannelPresetMasks(): boolean {
-    return Boolean(this.getActiveVariants().some((variant) => variant.masks.length > 0));
+    if (!this.channelPreset) return false;
+    return this.channelPreset.variants.some(
+      (variant) => variant.masks.length > 0 || Boolean(variant.manualBoardRect),
+    );
   }
 
   hasAnyStoredOrActiveMasks(): boolean {
     if (this.hasChannelPresetMasks()) return true;
     if (this.sessionMasks.length > 0) return true;
+    if (this.sessionManualBoardRect !== null) return true;
     return this.autoMasks.length > 0;
   }
 
-  /**
-   * Internal layout accessor kept isolated so Stage 3 can introduce activeVariantId
-   * switching without restructuring downstream callers.
-   */
-  private getActiveVariants(): readonly LayoutVariant[] {
-    return this.channelPreset?.variants ?? [];
+  private resolveActiveVariantIndex(): number {
+    if (!this.channelPreset || this.channelPreset.variants.length === 0) {
+      return -1;
+    }
+    const activeId = this.channelPreset.activeVariantId;
+    if (typeof activeId === "string" && activeId.length > 0) {
+      const idx = this.channelPreset.variants.findIndex((variant) => variant.id === activeId);
+      if (idx !== -1) return idx;
+    }
+    return 0;
+  }
+
+  private shouldDeleteSingleEmptyVariant(
+    variants: readonly LayoutVariant[],
+    variant: LayoutVariant,
+  ): boolean {
+    return (
+      variants.length === 1 &&
+      variant.masks.length === 0 &&
+      !variant.manualBoardRect &&
+      isDefaultLayoutName(variant.name)
+    );
   }
 
   computeVariantVerificationMode(masks: readonly MaskDefinition[]): "verified" | "static" {
@@ -172,30 +299,32 @@ export class MaskLayoutState {
     return evalMasks.every((m) => m.verificationMode === "verified") ? "verified" : "static";
   }
 
+  /**
+   * Return manual masks strictly scoped to the active layout variant plus ephemeral sessionMasks.
+   * Assigns variantIndex: 0 for active-variant channel entries so downstream static-blocking
+   * checks remain scoped to the active layout without cross-layout bleed.
+   */
   getAllManualMasks(): TaggedManualMask[] {
     const out: TaggedManualMask[] = [];
-    const usedIds = new Set<string>();
-    const variants = this.getActiveVariants();
+    const activeVariant = this.getActiveVariant();
 
-    for (let vIdx = 0; vIdx < variants.length; vIdx++) {
-      const variant = variants[vIdx]!;
-      for (const mask of variant.masks) {
+    if (activeVariant) {
+      const usedIds = new Set<string>();
+      for (const mask of activeVariant.masks) {
         let runtimeId = mask.id;
-        if (vIdx > 0 && usedIds.has(runtimeId)) {
-          runtimeId = `${variant.id}::${mask.id}`;
-        }
         let suffix = 2;
         while (usedIds.has(runtimeId)) {
-          runtimeId = `${variant.id}::${mask.id}_${suffix++}`;
+          runtimeId = `${activeVariant.id}::${mask.id}_${suffix++}`;
         }
         usedIds.add(runtimeId);
         const runtimeMask = runtimeId === mask.id ? mask : { ...mask, id: runtimeId };
         out.push({
           mask: runtimeMask,
           rawMaskId: mask.id,
-          variantIndex: vIdx,
+          variantIndex: 0,
+          variantId: activeVariant.id,
           scope: "channel",
-          verificationMode: resolveMaskVerificationMode(mask, variant),
+          verificationMode: resolveMaskVerificationMode(mask, activeVariant),
         });
       }
     }
@@ -224,30 +353,7 @@ export class MaskLayoutState {
     isVerifiedVisible: (maskId: string) => boolean,
   ): MaskDefinition[] {
     if (!autoDetectEffective) {
-      // Degraded canvas, Auto-Detect off, or Manual Only: render non-hidden session & primary-variant masks.
-      const hasPrimaryChannelMasks = manual.some(
-        (entry) => entry.scope === "channel" && entry.variantIndex === 0,
-      );
-      return manual
-        .filter((entry) => {
-          if (entry.mask.hidden) return false;
-          if (entry.scope === "session") return true;
-          if (entry.variantIndex === 0) return true;
-          return !hasPrimaryChannelMasks;
-        })
-        .map((entry) => entry.mask);
-    }
-
-    const activeVariantIndices = new Set<number>();
-    for (const entry of manual) {
-      if (
-        entry.verificationMode === "verified" &&
-        !entry.mask.hidden &&
-        entry.variantIndex !== undefined &&
-        isVerifiedVisible(entry.mask.id)
-      ) {
-        activeVariantIndices.add(entry.variantIndex);
-      }
+      return manual.filter((entry) => !entry.mask.hidden).map((entry) => entry.mask);
     }
 
     const visible: MaskDefinition[] = [];
@@ -257,11 +363,7 @@ export class MaskLayoutState {
         if (isVerifiedVisible(entry.mask.id)) {
           visible.push(entry.mask);
         }
-      } else if (
-        entry.scope === "session" ||
-        entry.variantIndex === 0 ||
-        (entry.variantIndex !== undefined && activeVariantIndices.has(entry.variantIndex))
-      ) {
+      } else {
         visible.push(entry.mask);
       }
     }
@@ -334,11 +436,14 @@ export class MaskLayoutState {
     const summaries: MaskSummary[] = [];
     const manual = this.getAllManualMasks();
     for (const item of manual) {
+      const customColor =
+        item.mask.style === "solid" ? normalizeOpaqueHexColor(item.mask.customColor) : undefined;
       summaries.push({
         id: item.mask.id,
         role: item.mask.role,
         style: item.mask.style,
         solidVariant: item.mask.solidVariant,
+        ...(customColor ? { customColor } : {}),
         scope: item.scope,
         verificationMode: item.verificationMode,
         label: item.mask.label,
@@ -355,11 +460,14 @@ export class MaskLayoutState {
       preserveFrozenAuto,
     });
     for (const mask of trackedAuto) {
+      const customColor =
+        mask.style === "solid" ? normalizeOpaqueHexColor(mask.customColor) : undefined;
       summaries.push({
         id: mask.id,
         role: mask.role,
         style: mask.style,
         solidVariant: mask.solidVariant,
+        ...(customColor ? { customColor } : {}),
         scope: "auto",
         verificationMode: "verified",
         label: mask.label,
@@ -382,12 +490,21 @@ export class MaskLayoutState {
     mask: Pick<MaskDefinition, "id" | "rect">,
     style: MaskFillStyle,
     solidVariant?: SolidColorVariant,
+    customColor?: string | null,
   ): void {
+    const safeStyle = sanitizeMaskStyle("eval", style);
+    const normalizedColor =
+      safeStyle === "solid" ? normalizeOpaqueHexColor(customColor) : undefined;
+    const effectiveSolidVariant: SolidColorVariant | undefined =
+      safeStyle === "solid"
+        ? (solidVariant ?? (normalizedColor ? "slate" : undefined))
+        : undefined;
     const nextSlot: AutoMaskStyleOverride = {
       id: mask.id,
       rect: mask.rect,
-      style,
-      ...(style === "solid" && solidVariant ? { solidVariant } : {}),
+      style: safeStyle,
+      ...(effectiveSolidVariant ? { solidVariant: effectiveSolidVariant } : {}),
+      ...(normalizedColor ? { customColor: normalizedColor } : {}),
     };
     this.autoMaskStyleOverrides = [
       ...this.autoMaskStyleOverrides.filter(
@@ -427,13 +544,39 @@ export class MaskLayoutState {
     style: MaskFillStyle | undefined,
     solidVariant: SolidColorVariant | undefined,
     settings: UserSettings,
+    customColor?: string | null,
   ): boolean {
     const existing = this.autoMasks.find((m) => m.id === maskId);
     if (!existing) return false;
+
+    const prevOverride = this.findAutoMaskStyleOverride(existing);
     const safeStyle = sanitizeMaskStyle("eval", style ?? existing.style);
-    const nextSolidVariant =
-      safeStyle === "solid" ? (solidVariant ?? settings.defaultSolidVariant) : undefined;
-    this.upsertAutoMaskStyleOverride(existing, safeStyle, nextSolidVariant);
+
+    let nextSolidVariant: SolidColorVariant | undefined;
+    let nextCustomColor: string | null | undefined;
+    if (safeStyle === "solid") {
+      if (customColor === null) {
+        nextCustomColor = null;
+      } else if (customColor !== undefined) {
+        const normalized = normalizeOpaqueHexColor(customColor);
+        nextCustomColor =
+          normalized ?? normalizeOpaqueHexColor(prevOverride?.customColor ?? existing.customColor);
+      } else {
+        nextCustomColor = normalizeOpaqueHexColor(
+          prevOverride?.customColor ?? existing.customColor,
+        );
+      }
+      nextSolidVariant =
+        solidVariant ??
+        prevOverride?.solidVariant ??
+        existing.solidVariant ??
+        (nextCustomColor ? "slate" : settings.defaultSolidVariant);
+    } else {
+      nextSolidVariant = undefined;
+      nextCustomColor = null;
+    }
+
+    this.upsertAutoMaskStyleOverride(existing, safeStyle, nextSolidVariant, nextCustomColor);
     this.refreshAutoMaskStylesFromSettings(settings);
     return true;
   }
@@ -448,9 +591,17 @@ export class MaskLayoutState {
         style,
       };
       if (style === "solid") {
-        next.solidVariant = override?.solidVariant ?? settings.defaultSolidVariant;
+        const customColor = normalizeOpaqueHexColor(override?.customColor);
+        next.solidVariant =
+          override?.solidVariant ?? (customColor ? "slate" : settings.defaultSolidVariant);
+        if (customColor) {
+          next.customColor = customColor;
+        } else {
+          delete next.customColor;
+        }
       } else {
         delete next.solidVariant;
+        delete next.customColor;
       }
       return next;
     });
@@ -471,7 +622,12 @@ export class MaskLayoutState {
         verificationMode: "verified",
       };
       if (style === "solid") {
-        mask.solidVariant = override?.solidVariant ?? settings.defaultSolidVariant;
+        const customColor = normalizeOpaqueHexColor(override?.customColor);
+        mask.solidVariant =
+          override?.solidVariant ?? (customColor ? "slate" : settings.defaultSolidVariant);
+        if (customColor) {
+          mask.customColor = customColor;
+        }
       }
       return mask;
     });
@@ -499,22 +655,320 @@ export class MaskLayoutState {
     platform: PlatformId,
     channel: ChannelInfo,
     newMask: MaskDefinition,
-  ): ChannelPreset {
-    const firstVariant = this.channelPreset?.variants[0];
-    const existingMasks = firstVariant?.masks ?? [];
-    const combined = [...existingMasks, newMask];
-    const updatedFirstVariant: LayoutVariant = {
-      ...(firstVariant ?? { id: "v1", name: "Manual", masks: [] }),
+  ): PresetBuildResult {
+    const displayName = channel.displayName ?? this.channelPreset?.displayName;
+
+    if (!this.channelPreset || this.channelPreset.variants.length === 0) {
+      const initialVariant: LayoutVariant = {
+        id: "v1",
+        name: "Default",
+        masks: [newMask],
+        verificationMode: this.computeVariantVerificationMode([newMask]),
+      };
+      return {
+        ok: true,
+        preset: {
+          schemaVersion: 1,
+          platform,
+          channelId: channel.channelId,
+          ...(displayName ? { displayName } : {}),
+          variants: [initialVariant],
+          activeVariantId: initialVariant.id,
+          updatedAt: Date.now(),
+        },
+      };
+    }
+
+    const activeIdx = this.resolveActiveVariantIndex();
+    const activeVariant = this.channelPreset.variants[activeIdx]!;
+    if (activeVariant.masks.length >= MAX_MASKS_PER_USER_LAYOUT) {
+      return {
+        ok: false,
+        error: `Maximum of ${MAX_MASKS_PER_USER_LAYOUT} masks per layout reached.`,
+      };
+    }
+
+    const combined = [...activeVariant.masks, newMask];
+    const updatedActiveVariant: LayoutVariant = {
+      ...activeVariant,
       masks: combined,
       verificationMode: this.computeVariantVerificationMode(combined),
     };
+    const nextVariants = this.channelPreset.variants.map((variant, idx) =>
+      idx === activeIdx ? updatedActiveVariant : variant,
+    );
+
     return {
-      schemaVersion: 1,
-      platform,
-      channelId: channel.channelId,
-      displayName: channel.displayName ?? this.channelPreset?.displayName,
-      variants: [updatedFirstVariant, ...(this.channelPreset?.variants.slice(1) ?? [])],
-      updatedAt: Date.now(),
+      ok: true,
+      preset: {
+        schemaVersion: 1,
+        platform,
+        channelId: channel.channelId,
+        ...(displayName ? { displayName } : {}),
+        variants: nextVariants,
+        activeVariantId: activeVariant.id,
+        updatedAt: Date.now(),
+      },
+    };
+  }
+
+  buildPresetWithSwitchedLayout(variantId: string): LayoutSwitchResult {
+    if (!this.channelPreset || this.channelPreset.variants.length === 0) {
+      return { ok: false, error: "No saved layouts for this channel." };
+    }
+    const target = this.channelPreset.variants.find((variant) => variant.id === variantId);
+    if (!target) {
+      return { ok: false, error: `Layout "${variantId}" not found.` };
+    }
+    const currentActiveId = this.getActiveVariantId();
+    const changed = currentActiveId !== target.id;
+    return {
+      ok: true,
+      changed,
+      preset: {
+        ...this.channelPreset,
+        activeVariantId: target.id,
+        updatedAt: changed ? Date.now() : this.channelPreset.updatedAt,
+      },
+    };
+  }
+
+  buildPresetWithCreatedLayout(
+    platform: PlatformId,
+    channel: ChannelInfo,
+    rawName: string,
+  ): LayoutCreateResult {
+    const displayName = channel.displayName ?? this.channelPreset?.displayName;
+
+    if (!this.channelPreset || this.channelPreset.variants.length === 0) {
+      const defaultVariant: LayoutVariant = {
+        id: "v1",
+        name: "Default",
+        masks: [],
+      };
+      const cleaned = sanitizeRawLayoutName(rawName);
+      const baseName = cleaned.length > 0 ? cleaned : "Layout 2";
+      const createdName = deduplicateLayoutName(baseName, [defaultVariant.name]);
+      const createdVariant: LayoutVariant = {
+        id: "v2",
+        name: createdName,
+        masks: [],
+      };
+      return {
+        ok: true,
+        createdVariantId: createdVariant.id,
+        preset: {
+          schemaVersion: 1,
+          platform,
+          channelId: channel.channelId,
+          ...(displayName ? { displayName } : {}),
+          variants: [defaultVariant, createdVariant],
+          activeVariantId: createdVariant.id,
+          updatedAt: Date.now(),
+        },
+      };
+    }
+
+    if (this.channelPreset.variants.length >= MAX_USER_LAYOUTS_PER_CHANNEL) {
+      return {
+        ok: false,
+        error: `Maximum of ${MAX_USER_LAYOUTS_PER_CHANNEL} layouts per channel reached.`,
+      };
+    }
+
+    const existingIds = new Set(this.channelPreset.variants.map((v) => v.id));
+    let nextIdNum = 1;
+    while (existingIds.has(`v${nextIdNum}`)) {
+      nextIdNum += 1;
+    }
+    const createdVariantId = `v${nextIdNum}`;
+
+    const existingNames = this.channelPreset.variants.map((v) => v.name);
+    const cleaned = sanitizeRawLayoutName(rawName);
+    const baseName = cleaned.length > 0 ? cleaned : `Layout ${this.channelPreset.variants.length + 1}`;
+    const createdName = deduplicateLayoutName(baseName, existingNames);
+
+    const createdVariant: LayoutVariant = {
+      id: createdVariantId,
+      name: createdName,
+      masks: [],
+    };
+
+    return {
+      ok: true,
+      createdVariantId,
+      preset: {
+        schemaVersion: 1,
+        platform,
+        channelId: channel.channelId,
+        ...(displayName ? { displayName } : {}),
+        variants: [...this.channelPreset.variants, createdVariant],
+        activeVariantId: createdVariantId,
+        updatedAt: Date.now(),
+      },
+    };
+  }
+
+  buildPresetWithRenamedLayout(variantId: string, rawName: string): PresetBuildResult {
+    if (!this.channelPreset || this.channelPreset.variants.length === 0) {
+      return { ok: false, error: "No saved layouts for this channel." };
+    }
+    const targetIdx = this.channelPreset.variants.findIndex((variant) => variant.id === variantId);
+    if (targetIdx === -1) {
+      return { ok: false, error: `Layout "${variantId}" not found.` };
+    }
+
+    const cleaned = sanitizeRawLayoutName(rawName);
+    if (cleaned.length === 0) {
+      return { ok: false, error: "Layout name cannot be empty." };
+    }
+
+    const otherNames = this.channelPreset.variants
+      .filter((_, idx) => idx !== targetIdx)
+      .map((v) => v.name);
+    const nextName = deduplicateLayoutName(cleaned, otherNames);
+
+    const nextVariants = this.channelPreset.variants.map((variant, idx) =>
+      idx === targetIdx ? { ...variant, name: nextName } : variant,
+    );
+    const activeId = this.getActiveVariantId() ?? nextVariants[0]!.id;
+
+    return {
+      ok: true,
+      preset: {
+        ...this.channelPreset,
+        variants: nextVariants,
+        activeVariantId: activeId,
+        updatedAt: Date.now(),
+      },
+    };
+  }
+
+  buildPresetAfterDeleteLayout(variantId: string): PresetUpdateOrDeleteResult {
+    if (!this.channelPreset || this.channelPreset.variants.length === 0) {
+      return { ok: false, error: "No saved layouts for this channel." };
+    }
+    const targetIdx = this.channelPreset.variants.findIndex((variant) => variant.id === variantId);
+    if (targetIdx === -1) {
+      return { ok: false, error: `Layout "${variantId}" not found.` };
+    }
+
+    const remaining = this.channelPreset.variants.filter((_, idx) => idx !== targetIdx);
+    if (remaining.length === 0) {
+      return {
+        ok: true,
+        nextPreset: null,
+        shouldDeletePreset: true,
+      };
+    }
+
+    const currentActiveId = this.getActiveVariantId();
+    const nextActiveId =
+      currentActiveId &&
+      currentActiveId !== variantId &&
+      remaining.some((v) => v.id === currentActiveId)
+        ? currentActiveId
+        : remaining[0]!.id;
+
+    return {
+      ok: true,
+      nextPreset: {
+        ...this.channelPreset,
+        variants: remaining,
+        activeVariantId: nextActiveId,
+        updatedAt: Date.now(),
+      },
+      shouldDeletePreset: false,
+    };
+  }
+
+  buildPresetWithManualBoardRect(
+    platform: PlatformId,
+    channel: ChannelInfo,
+    rect: NormalizedRect | null,
+  ): PresetUpdateOrDeleteResult {
+    const displayName = channel.displayName ?? this.channelPreset?.displayName;
+
+    if (rect !== null) {
+      const normalized = normalizeRect(rect);
+      if (!normalized) {
+        return { ok: false, error: "Invalid manual board rectangle." };
+      }
+
+      if (!this.channelPreset || this.channelPreset.variants.length === 0) {
+        const defaultVariant: LayoutVariant = {
+          id: "v1",
+          name: "Default",
+          masks: [],
+          manualBoardRect: normalized,
+        };
+        return {
+          ok: true,
+          nextPreset: {
+            schemaVersion: 1,
+            platform,
+            channelId: channel.channelId,
+            ...(displayName ? { displayName } : {}),
+            variants: [defaultVariant],
+            activeVariantId: defaultVariant.id,
+            updatedAt: Date.now(),
+          },
+          shouldDeletePreset: false,
+        };
+      }
+
+      const activeIdx = this.resolveActiveVariantIndex();
+      const activeVariant = this.channelPreset.variants[activeIdx]!;
+      const updatedVariant: LayoutVariant = {
+        ...activeVariant,
+        manualBoardRect: normalized,
+      };
+      const nextVariants = this.channelPreset.variants.map((variant, idx) =>
+        idx === activeIdx ? updatedVariant : variant,
+      );
+
+      return {
+        ok: true,
+        nextPreset: {
+          schemaVersion: 1,
+          platform,
+          channelId: channel.channelId,
+          ...(displayName ? { displayName } : {}),
+          variants: nextVariants,
+          activeVariantId: activeVariant.id,
+          updatedAt: Date.now(),
+        },
+        shouldDeletePreset: false,
+      };
+    }
+
+    // Clearing manualBoardRect on the active variant.
+    if (!this.channelPreset || this.channelPreset.variants.length === 0) {
+      return { ok: true, nextPreset: null, shouldDeletePreset: false };
+    }
+
+    const activeIdx = this.resolveActiveVariantIndex();
+    const activeVariant = this.channelPreset.variants[activeIdx]!;
+    const updatedVariant: LayoutVariant = { ...activeVariant };
+    delete updatedVariant.manualBoardRect;
+
+    if (this.shouldDeleteSingleEmptyVariant(this.channelPreset.variants, updatedVariant)) {
+      return { ok: true, nextPreset: null, shouldDeletePreset: true };
+    }
+
+    const nextVariants = this.channelPreset.variants.map((variant, idx) =>
+      idx === activeIdx ? updatedVariant : variant,
+    );
+
+    return {
+      ok: true,
+      nextPreset: {
+        ...this.channelPreset,
+        variants: nextVariants,
+        activeVariantId: activeVariant.id,
+        updatedAt: Date.now(),
+      },
+      shouldDeletePreset: false,
     };
   }
 
@@ -555,7 +1009,7 @@ export class MaskLayoutState {
     resolvePatch: (existing: MaskDefinition) => MaskUpdatePatch,
     defaultSolidVariant: SolidColorVariant,
   ): ManualMaskUpdateResult {
-    if (!this.channelPreset) {
+    if (!this.channelPreset || this.channelPreset.variants.length === 0) {
       return {
         changed: false,
         updatedMask: null,
@@ -565,11 +1019,10 @@ export class MaskLayoutState {
       };
     }
 
+    const activeIdx = this.resolveActiveVariantIndex();
+    const variant = this.channelPreset.variants[activeIdx];
     const tagged = this.findManualMask(maskId, "channel");
-    const targetVariantIndex = tagged?.variantIndex ?? 0;
-    const targetRawMaskId = tagged?.rawMaskId ?? maskId;
-    const variant = this.channelPreset.variants[targetVariantIndex];
-    if (!variant) {
+    if (!variant || !tagged) {
       return {
         changed: false,
         updatedMask: null,
@@ -579,6 +1032,7 @@ export class MaskLayoutState {
       };
     }
 
+    const targetRawMaskId = tagged.rawMaskId;
     let changed = false;
     let updatedMask: MaskDefinition | null = null;
     let rescanRecommended = false;
@@ -608,7 +1062,7 @@ export class MaskLayoutState {
     }
 
     const nextVariants = this.channelPreset.variants.map((v, idx) =>
-      idx === targetVariantIndex
+      idx === activeIdx
         ? {
             ...v,
             masks: nextMasks,
@@ -620,6 +1074,7 @@ export class MaskLayoutState {
     const nextPreset: ChannelPreset = {
       ...this.channelPreset,
       variants: nextVariants,
+      activeVariantId: variant.id,
       updatedAt: Date.now(),
     };
 
@@ -639,45 +1094,100 @@ export class MaskLayoutState {
   }
 
   buildPresetAfterDeleteMask(maskId: string): ManualMaskDeleteResult {
-    if (!this.channelPreset) {
+    if (!this.channelPreset || this.channelPreset.variants.length === 0) {
       return { found: false, nextPreset: null, shouldDeletePreset: false };
     }
 
+    const activeIdx = this.resolveActiveVariantIndex();
+    const variant = this.channelPreset.variants[activeIdx];
     const tagged = this.findManualMask(maskId, "channel");
-    const targetVariantIndex = tagged?.variantIndex ?? 0;
-    const targetRawMaskId = tagged?.rawMaskId ?? maskId;
-    const variant = this.channelPreset.variants[targetVariantIndex];
-    if (!variant) {
+    if (!variant || !tagged) {
       return { found: false, nextPreset: null, shouldDeletePreset: false };
     }
 
-    const remaining = variant.masks.filter((m) => m.id !== targetRawMaskId);
+    const remaining = variant.masks.filter((m) => m.id !== tagged.rawMaskId);
     if (remaining.length === variant.masks.length) {
       return { found: false, nextPreset: null, shouldDeletePreset: false };
     }
 
-    const nextVariants =
+    const updatedVariant: LayoutVariant =
       remaining.length === 0
-        ? this.channelPreset.variants.filter((_, idx) => idx !== targetVariantIndex)
-        : this.channelPreset.variants.map((v, idx) =>
-            idx === targetVariantIndex
-              ? {
-                  ...v,
-                  masks: remaining,
-                  verificationMode: this.computeVariantVerificationMode(remaining),
-                }
-              : v,
-          );
+        ? (() => {
+            const copy: LayoutVariant = { ...variant, masks: [] };
+            delete copy.verificationMode;
+            return copy;
+          })()
+        : {
+            ...variant,
+            masks: remaining,
+            verificationMode: this.computeVariantVerificationMode(remaining),
+          };
 
-    if (nextVariants.length === 0) {
+    if (this.shouldDeleteSingleEmptyVariant(this.channelPreset.variants, updatedVariant)) {
       return { found: true, nextPreset: null, shouldDeletePreset: true };
     }
+
+    const nextVariants = this.channelPreset.variants.map((v, idx) =>
+      idx === activeIdx ? updatedVariant : v,
+    );
 
     return {
       found: true,
       nextPreset: {
         ...this.channelPreset,
         variants: nextVariants,
+        activeVariantId: variant.id,
+        updatedAt: Date.now(),
+      },
+      shouldDeletePreset: false,
+    };
+  }
+
+  /**
+   * Clear all manual masks in the active layout variant plus ephemeral sessionMasks
+   * and suppressedAutoRects. Preserves other layout variants, explicit user-named empty
+   * layouts, and layouts holding a manualBoardRect.
+   */
+  buildPresetAfterClearActiveMasks(): ActiveMasksClearResult {
+    const activeIdx = this.resolveActiveVariantIndex();
+    const activeVariant =
+      activeIdx >= 0 && this.channelPreset ? this.channelPreset.variants[activeIdx]! : null;
+    const activeMaskCount = activeVariant?.masks.length ?? 0;
+    const sessionMaskCount = this.sessionMasks.length;
+    const clearedCount = activeMaskCount + sessionMaskCount;
+
+    this.sessionMasks = [];
+    this.suppressedAutoRects = [];
+
+    if (!this.channelPreset || !activeVariant || activeMaskCount === 0) {
+      return {
+        clearedCount,
+        nextPreset: this.channelPreset,
+        shouldDeletePreset: false,
+      };
+    }
+
+    const clearedVariant: LayoutVariant = { ...activeVariant, masks: [] };
+    delete clearedVariant.verificationMode;
+
+    if (this.shouldDeleteSingleEmptyVariant(this.channelPreset.variants, clearedVariant)) {
+      return {
+        clearedCount,
+        nextPreset: null,
+        shouldDeletePreset: true,
+      };
+    }
+
+    const nextVariants = this.channelPreset.variants.map((v, idx) =>
+      idx === activeIdx ? clearedVariant : v,
+    );
+
+    return {
+      clearedCount,
+      nextPreset: {
+        ...this.channelPreset,
+        variants: nextVariants,
+        activeVariantId: activeVariant.id,
         updatedAt: Date.now(),
       },
       shouldDeletePreset: false,
@@ -697,7 +1207,7 @@ export class MaskLayoutState {
     return masks
       .map(
         (m) =>
-          `${m.id}:${m.role}:${m.style}:${m.solidVariant ?? ""}:${m.boardSide ?? ""}:${m.rect.x},${m.rect.y},${m.rect.w},${m.rect.h}`,
+          `${m.id}:${m.role}:${m.style}:${m.solidVariant ?? ""}:${m.customColor ?? ""}:${m.boardSide ?? ""}:${m.rect.x},${m.rect.y},${m.rect.w},${m.rect.h}`,
       )
       .join(";");
   }
@@ -714,15 +1224,12 @@ export class MaskLayoutState {
       preserveFrozenAuto,
     });
 
-    if (manualEntries.length === 0 && activeAutoMasks.length === 0) {
-      return null;
-    }
-
     const buildVariant = (
       base: Partial<LayoutVariant>,
       rawMasks: readonly MaskDefinition[],
       fallbackId: string,
       fallbackName: string,
+      boardRectOverride?: NormalizedRect | null,
     ): LayoutVariant => {
       const exportMasks = this.cleanMasksForExport(rawMasks);
       const variant: LayoutVariant = {
@@ -744,26 +1251,46 @@ export class MaskLayoutState {
       } else if (base.boardSide) {
         variant.boardSide = base.boardSide;
       }
+      const effectiveBoardRect = boardRectOverride ?? base.manualBoardRect;
+      if (effectiveBoardRect) {
+        const normalizedBoard = normalizeRect(effectiveBoardRect);
+        if (normalizedBoard) {
+          variant.manualBoardRect = normalizedBoard;
+        }
+      }
       return variant;
     };
 
     const variants: LayoutVariant[] = [];
     if (this.channelPreset && this.channelPreset.variants.length > 0) {
-      const firstVariant = this.channelPreset.variants[0]!;
-      const primaryCombined = [...firstVariant.masks, ...this.sessionMasks, ...activeAutoMasks];
-      if (primaryCombined.length > 0) {
-        variants.push(buildVariant(firstVariant, primaryCombined, "v1", "Manual"));
-      }
-      for (let i = 1; i < this.channelPreset.variants.length; i++) {
-        const extra = this.channelPreset.variants[i]!;
-        if (extra.masks.length > 0) {
-          variants.push(buildVariant(extra, extra.masks, `v${i + 1}`, `Layout ${i + 1}`));
+      const activeIdx = this.resolveActiveVariantIndex();
+      for (let i = 0; i < this.channelPreset.variants.length; i++) {
+        const variant = this.channelPreset.variants[i]!;
+        if (i === activeIdx) {
+          const activeCombined = [...variant.masks, ...this.sessionMasks, ...activeAutoMasks];
+          if (activeCombined.length > 0) {
+            variants.push(
+              buildVariant(
+                variant,
+                activeCombined,
+                `v${i + 1}`,
+                variant.name || "Default",
+                this.sessionManualBoardRect ?? variant.manualBoardRect ?? null,
+              ),
+            );
+          }
+        } else if (variant.masks.length > 0) {
+          variants.push(
+            buildVariant(variant, variant.masks, `v${i + 1}`, variant.name || `Layout ${i + 1}`),
+          );
         }
       }
     } else {
       const combined = [...this.sessionMasks, ...activeAutoMasks];
       if (combined.length > 0) {
-        variants.push(buildVariant({}, combined, "v1", "Active Layout"));
+        variants.push(
+          buildVariant({}, combined, "v1", "Active Layout", this.sessionManualBoardRect),
+        );
       }
     }
 
@@ -811,14 +1338,21 @@ export class MaskLayoutState {
 
   private cleanMasksForExport(masks: readonly MaskDefinition[]): MaskDefinition[] {
     return masks.map((mask, index) => {
+      const style = sanitizeMaskStyle(mask.role, mask.style);
       const clean: MaskDefinition = {
         id: `m${index + 1}`,
         rect: mask.rect,
         role: mask.role,
-        style: sanitizeMaskStyle(mask.role, mask.style),
+        style,
       };
-      if (clean.style === "solid" && mask.solidVariant) {
-        clean.solidVariant = mask.solidVariant;
+      if (style === "solid") {
+        const customColor = normalizeOpaqueHexColor(mask.customColor);
+        if (customColor) {
+          clean.customColor = customColor;
+          clean.solidVariant = mask.solidVariant ?? "slate";
+        } else if (mask.solidVariant) {
+          clean.solidVariant = mask.solidVariant;
+        }
       }
       if (mask.label) {
         clean.label = mask.label;

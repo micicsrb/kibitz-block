@@ -79,6 +79,7 @@ import {
   SETTINGS_STORAGE_KEY,
 } from "../platforms/webext/storage.js";
 import { YouTubeProgressBarShield } from "../platforms/youtube/progress-bar.js";
+import { FocusMaskLayer } from "../ui/overlay/focus-mask.js";
 import { GuessEvalPicker } from "../ui/overlay/guess-picker.js";
 import { MaskLayer } from "../ui/overlay/mask-layer.js";
 import { PeekController } from "../ui/overlay/peek-controller.js";
@@ -125,6 +126,7 @@ export class PlayerController {
   private host = new ShadowOverlayHost();
   private frameSampler: FrameSampler;
   private videoObserver: VideoObserver;
+  private focusMaskLayer: FocusMaskLayer;
   private maskLayer: MaskLayer;
   private guessPicker: GuessEvalPicker;
   private selectionTool: SelectionTool;
@@ -188,6 +190,8 @@ export class PlayerController {
       this.handleCanvasDegraded(status);
     }, options.frameSamplerOptions);
 
+    this.focusMaskLayer = new FocusMaskLayer(this.host.focusContainer);
+
     this.maskLayer = new MaskLayer(this.host.maskContainer, {
       onMaskClick: (mask, cssRect) => {
         this.handleMaskClick(mask, cssRect);
@@ -216,9 +220,13 @@ export class PlayerController {
       onCommit: (commit) => {
         void this.handleSelectionCommit(commit);
       },
+      onBoardCommit: (rect, scope) => {
+        void this.handleBoardPickCommit(rect, scope);
+      },
       onCancel: () => {
         this.host.setSelectionActive(false);
         this.maskLayer.setSelectionModeActive(false);
+        this.focusMaskLayer.setSuppressed(false);
         this.cvSession.syncLoopState();
       },
     });
@@ -234,13 +242,16 @@ export class PlayerController {
         !this.isExcluded &&
         !this.inPip &&
         !this.selectionTool.isActive() &&
-        this.getRenderedMasks().length > 0,
+        (this.getRenderedMasks().length > 0 || this.focusMaskLayer.isActive()),
       resolveHotkeyAction: () => this.resolveCurrentHotkeyAction(),
       onGuessHotkey: (maskId) => {
         this.openGuessPickerForMask(maskId);
       },
       onPeekStateChange: (peeking) => {
         this.maskLayer.setPeekingState(peeking);
+      },
+      onFocusPeekChange: (peeking) => {
+        this.focusMaskLayer.setPeeking(peeking);
       },
     });
 
@@ -301,6 +312,7 @@ export class PlayerController {
   async init(): Promise<void> {
     this.settings = await loadSettings();
     this.maskLayer.setSettings(this.settings);
+    this.syncFocusMaskLayer();
 
     this.unsubMessages = registerContentMessageHandler(
       (msg) => this.handlePopupMessage(msg),
@@ -327,7 +339,8 @@ export class PlayerController {
         const key = createChannelPresetKey(this.adapter.platform, this.currentChannel.channelId);
         if (changes[key]) {
           this.masks.setChannelPreset(normalizeChannelPreset(changes[key].newValue));
-          this.recomputeActivation(true);
+          this.cvSession.resetVerifiedManualTracker();
+          this.recomputeActivation(true, "rescan");
         }
       }
     });
@@ -348,6 +361,7 @@ export class PlayerController {
   dispose(): void {
     this.clearAllTimers();
     this.suspendActiveOverlay();
+    this.focusMaskLayer.dispose();
     this.peekController.dispose();
     document.removeEventListener("visibilitychange", this.handleVisibilityChange);
     this.unsubMessages?.();
@@ -377,6 +391,10 @@ export class PlayerController {
 
   getOverlayHost(): ShadowOverlayHost {
     return this.host;
+  }
+
+  getFocusMaskLayer(): FocusMaskLayer {
+    return this.focusMaskLayer;
   }
 
   getStatus(): PageStatus {
@@ -433,12 +451,49 @@ export class PlayerController {
     return resolveHotkeyPeekAction(candidates, pointerNorm, videoAspectRatio, {
       guessEvalEnabled: this.isGuessEvalEffective(),
       peekHoveredBoardOnly: this.settings.peekHoveredBoardOnly,
+      boardFocusActive: this.focusMaskLayer.isActive(),
     });
+  }
+
+  async handleBoardPickCommit(rect: NormalizedRect, scope: SelectionSaveScope): Promise<void> {
+    this.host.setSelectionActive(false);
+    this.maskLayer.setSelectionModeActive(false);
+    this.focusMaskLayer.setSuppressed(false);
+
+    if (!this.adapter.isEmbed && scope === "channel" && this.currentChannel) {
+      this.masks.setSessionManualBoardRect(null);
+      const res = this.masks.buildPresetWithManualBoardRect(
+        this.adapter.platform,
+        this.currentChannel,
+        rect,
+      );
+      if (res.ok && res.nextPreset) {
+        const saved = await saveChannelPreset(res.nextPreset);
+        if (saved) {
+          this.masks.setChannelPreset(saved);
+          this.storageNotice = null;
+        } else {
+          this.masks.setSessionManualBoardRect(rect);
+          this.storageNotice = "Sync storage full or busy. Saved board area for this video only.";
+          if (!this.settings.streamerMode && this.host.isMounted() && !this.inPip) {
+            this.toast.show(this.host.hostElement, this.storageNotice);
+          }
+        }
+      } else {
+        this.masks.setSessionManualBoardRect(rect);
+      }
+    } else {
+      this.masks.setSessionManualBoardRect(rect);
+    }
+
+    this.recomputeActivation(false, "auto");
+    this.syncFocusMaskLayer();
   }
 
   async handleSelectionCommit(commit: SelectionCommit): Promise<void> {
     this.host.setSelectionActive(false);
     this.maskLayer.setSelectionModeActive(false);
+    this.focusMaskLayer.setSuppressed(false);
 
     // In-place Redraw strictly for existing manual masks; safely ignore non-manual/auto IDs.
     if (commit.replaceMaskId !== undefined) {
@@ -510,12 +565,20 @@ export class PlayerController {
     }
 
     if (!this.adapter.isEmbed && commit.scope === "channel" && this.currentChannel) {
-      const nextPreset = this.masks.buildPresetWithAddedMask(
+      const built = this.masks.buildPresetWithAddedMask(
         this.adapter.platform,
         this.currentChannel,
         newMask,
       );
-      const saved = await saveChannelPreset(nextPreset);
+      if (!built.ok) {
+        this.storageNotice = built.error;
+        if (!this.settings.streamerMode && this.host.isMounted() && !this.inPip) {
+          this.toast.show(this.host.hostElement, built.error);
+        }
+        this.cvSession.syncLoopState();
+        return;
+      }
+      const saved = await saveChannelPreset(built.preset);
       if (saved) {
         this.masks.setChannelPreset(saved);
         this.storageNotice = null;
@@ -652,6 +715,7 @@ export class PlayerController {
         this.peekController.reset();
         this.host.setSelectionActive(true);
         this.maskLayer.setSelectionModeActive(true);
+        this.focusMaskLayer.setSuppressed(true);
 
         const canvasDegraded = this.frameSampler.isDegraded();
         const remembered = this.lastSelectionHudPrefs;
@@ -694,8 +758,77 @@ export class PlayerController {
           role: message.role,
           style: message.style,
           solidVariant: message.solidVariant,
+          customColor: message.customColor,
         });
         return { ok: true, status: this.buildStatus() };
+
+      case "KB_SWITCH_LAYOUT":
+        return await this.handleSwitchLayout(message.variantId);
+
+      case "KB_CREATE_LAYOUT":
+        return await this.handleCreateLayout(message.name);
+
+      case "KB_RENAME_LAYOUT":
+        return await this.handleRenameLayout(message.variantId, message.name);
+
+      case "KB_DELETE_LAYOUT":
+        return await this.handleDeleteLayout(message.variantId);
+
+      case "KB_SET_BOARD_FOCUS": {
+        const prevAuto = this.isAutoDetectEffective();
+        this.settings = await saveSettings({ boardFocusEnabled: Boolean(message.enabled) });
+        this.applySettingsChange(prevAuto);
+        if (
+          this.settings.boardFocusEnabled &&
+          this.resolveEffectiveBoardRect() === null &&
+          this.isAutoDetectEffective()
+        ) {
+          this.cvSession.rescan();
+        }
+        this.syncFocusMaskLayer();
+        return { ok: true, status: this.buildStatus() };
+      }
+
+      case "KB_START_BOARD_PICK": {
+        const status = this.buildStatus();
+        if (
+          status.state === "excluded_shorts" ||
+          status.state === "no_video" ||
+          status.state === "pip_paused"
+        ) {
+          return { ok: false, error: "Board Focus selection is unavailable on this page." };
+        }
+
+        if (!this.activation.active) {
+          this.tabOverride = "active";
+          this.recomputeActivation(false);
+        }
+
+        this.cvSession.stopTimers();
+        const video = this.adapter.getVideoElement();
+        if (video) {
+          this.ensureMountedForVideo(video);
+          this.videoObserver.recomputeGeometry();
+        }
+        this.guessPicker.close();
+        this.setPopupHoverHighlight(null);
+        this.peekController.reset();
+        this.host.setSelectionActive(true);
+        this.maskLayer.setSelectionModeActive(true);
+        this.focusMaskLayer.setSuppressed(true);
+
+        this.selectionTool.start({
+          mode: "board",
+          channelId: this.adapter.isEmbed ? null : (this.currentChannel?.channelId ?? null),
+          canvasDegraded: this.frameSampler.isDegraded(),
+          scope: message.scope,
+          forceVideoScope: Boolean(this.adapter.isEmbed),
+        });
+        return { ok: true };
+      }
+
+      case "KB_CLEAR_BOARD_RECT":
+        return await this.handleClearBoardRect();
 
       case "KB_TOGGLE_MASK_HIDDEN":
         await this.handleToggleMaskHidden(message.maskId, message.scope, message.hidden);
@@ -872,6 +1005,7 @@ export class PlayerController {
 
     const triggerCvWake = !wasAutoDetectEffective && allowCv;
     this.recomputeActivation(true, triggerCvWake ? "wake" : "auto");
+    this.syncFocusMaskLayer();
   }
 
   private buildMatchContext(): PageMatchContext {
@@ -899,7 +1033,8 @@ export class PlayerController {
     this.activation = evaluateActivation({
       settings: this.settings,
       context: this.buildMatchContext(),
-      hasActiveMasks: this.masks.hasAnyStoredOrActiveMasks(),
+      hasActiveMasks:
+        this.masks.hasAnyStoredOrActiveMasks() || this.masks.getEffectiveManualBoardRect() !== null,
       tabOverride: this.tabOverride,
     });
 
@@ -947,6 +1082,7 @@ export class PlayerController {
     }
 
     this.syncMasksToOverlay(forceResample || !prevActive, false);
+    this.syncFocusMaskLayer();
 
     if (cvAction === "rescan") {
       this.cvSession.rescan();
@@ -984,6 +1120,8 @@ export class PlayerController {
     this.host.setElevated(false);
     this.setPopupHoverHighlight(null);
     this.maskLayer.setSelectionModeActive(false);
+    this.focusMaskLayer.setSuppressed(false);
+    this.focusMaskLayer.setPeeking(false);
     this.peekController.reset();
     this.toast.hide();
     this.host.setVisible(false);
@@ -1000,6 +1138,9 @@ export class PlayerController {
     this.host.setElevated(false);
     this.setPopupHoverHighlight(null);
     this.maskLayer.setSelectionModeActive(false);
+    this.focusMaskLayer.setSuppressed(false);
+    this.focusMaskLayer.setPeeking(false);
+    this.focusMaskLayer.clear();
     this.peekController.reset();
     this.toast.hide();
     this.masks.clearAutoMasks();
@@ -1108,6 +1249,9 @@ export class PlayerController {
     this.host.setElevated(false);
     this.setPopupHoverHighlight(null);
     this.maskLayer.setSelectionModeActive(false);
+    this.focusMaskLayer.setSuppressed(false);
+    this.focusMaskLayer.setPeeking(false);
+    this.focusMaskLayer.clear();
     this.peekController.reset();
     this.toast.hide();
 
@@ -1316,6 +1460,29 @@ export class PlayerController {
     }
   }
 
+  private resolveEffectiveBoardRect(): NormalizedRect | null {
+    const autoBoard = this.cvSession.getPrimaryBoardRect();
+    if (autoBoard) return autoBoard;
+    return this.masks.getEffectiveManualBoardRect();
+  }
+
+  private syncFocusMaskLayer(): void {
+    const effectiveEnabled =
+      this.settings.boardFocusEnabled &&
+      this.activation.active &&
+      !this.isExcluded &&
+      !this.inPip &&
+      this.currentVideoId !== null;
+
+    this.focusMaskLayer.setConfig({
+      enabled: effectiveEnabled,
+      style: this.settings.boardFocusStyle,
+      color: this.settings.boardFocusColor,
+    });
+    this.focusMaskLayer.updateContentRect(this.videoObserver.getContentRect());
+    this.focusMaskLayer.setBoardRect(effectiveEnabled ? this.resolveEffectiveBoardRect() : null);
+  }
+
   private handleCvTickComplete(update: CvTickRenderUpdate): void {
     const { renderedMasks, frame, largeSceneChange } = update;
     const signature = this.masks.computeMasksSignature(renderedMasks);
@@ -1332,7 +1499,9 @@ export class PlayerController {
         void this.maybeShowFirstRunToast();
       } else {
         this.clearResampleTimers();
-        this.peekController.reset();
+        if (!this.focusMaskLayer.isActive()) {
+          this.peekController.reset();
+        }
         this.guessPicker.close();
       }
 
@@ -1344,6 +1513,8 @@ export class PlayerController {
         { force: largeSceneChange, minLuminanceDelta: 14 },
       );
     }
+
+    this.syncFocusMaskLayer();
   }
 
   private syncMasksToOverlay(forceResample: boolean, animateExit = false): void {
@@ -1368,7 +1539,9 @@ export class PlayerController {
       void this.maybeShowFirstRunToast();
     } else {
       this.clearResampleTimers();
-      this.peekController.reset();
+      if (!this.focusMaskLayer.isActive()) {
+        this.peekController.reset();
+      }
       this.guessPicker.close();
     }
 
@@ -1439,11 +1612,14 @@ export class PlayerController {
       result.revealDurationMs,
       result.actualBucket,
     );
-    this.peekController.triggerTimedPeek(maskId, result.revealDurationMs);
+    this.peekController.triggerTimedPeek(maskId, result.revealDurationMs, {
+      peekBoardFocus: this.focusMaskLayer.isActive(),
+    });
   }
 
   private handleGeometryChange(contentRect: PixelRect | null): void {
     this.maskLayer.updateContentRect(contentRect);
+    this.focusMaskLayer.updateContentRect(contentRect);
 
     if (!contentRect || !this.activation.active || this.getRenderedMasks().length === 0) {
       return;
@@ -1522,6 +1698,8 @@ export class PlayerController {
       this.host.setElevated(false);
       this.setPopupHoverHighlight(null);
       this.maskLayer.setSelectionModeActive(false);
+      this.focusMaskLayer.setSuppressed(false);
+      this.focusMaskLayer.setPeeking(false);
       this.peekController.reset();
       this.toast.hide();
       this.host.setVisible(false);
@@ -1531,6 +1709,7 @@ export class PlayerController {
       if (this.activation.active && this.getRenderedMasks().length > 0) {
         this.maskLayer.refreshFills(() => this.captureCurrentVideoFrame(), true);
       }
+      this.syncFocusMaskLayer();
       this.cvSession.syncLoopState("wake");
     }
   }
@@ -1599,6 +1778,7 @@ export class PlayerController {
         patch.style,
         patch.solidVariant,
         this.settings,
+        patch.customColor,
       );
       if (updated) {
         this.syncMasksToOverlay(true, false);
@@ -1720,33 +1900,186 @@ export class PlayerController {
     this.recomputeActivation(false, deleted ? "rescan" : "auto");
   }
 
-  private async handleClearMasks(): Promise<number> {
-    const manualCount = this.masks.getAllManualMasks().length;
-    if (manualCount === 0) {
-      return 0;
+  private async handleSwitchLayout(variantId: string): Promise<ContentResponse> {
+    if (this.adapter.isEmbed || !this.currentChannel) {
+      return { ok: false, error: "Layouts require a recognized channel." };
     }
+    const res = this.masks.buildPresetWithSwitchedLayout(variantId);
+    if (!res.ok) {
+      return { ok: false, error: res.error };
+    }
+    if (res.changed) {
+      const saved = await saveChannelPreset(res.preset);
+      if (!saved) {
+        this.storageNotice = "Sync storage full or busy. Could not switch layout.";
+        return { ok: false, error: this.storageNotice };
+      }
+      this.masks.setChannelPreset(saved);
+      this.storageNotice = null;
+      this.cvSession.resetVerifiedManualTracker();
+      this.recomputeActivation(true, "rescan");
+      this.syncFocusMaskLayer();
+    }
+    return { ok: true, status: this.buildStatus() };
+  }
 
-    const hadChannelPreset = this.masks.getChannelPreset() !== null;
-    if (!this.adapter.isEmbed && this.currentChannel && hadChannelPreset) {
-      const deleted = await deleteChannelPreset(
+  private async handleCreateLayout(name: string): Promise<ContentResponse> {
+    if (this.adapter.isEmbed || !this.currentChannel) {
+      return { ok: false, error: "Layouts require a recognized channel." };
+    }
+    const res = this.masks.buildPresetWithCreatedLayout(
+      this.adapter.platform,
+      this.currentChannel,
+      name,
+    );
+    if (!res.ok) {
+      return { ok: false, error: res.error };
+    }
+    const saved = await saveChannelPreset(res.preset);
+    if (!saved) {
+      this.storageNotice = "Sync storage full or busy. Could not create layout.";
+      return { ok: false, error: this.storageNotice };
+    }
+    this.masks.setChannelPreset(saved);
+    this.storageNotice = null;
+    this.cvSession.resetVerifiedManualTracker();
+    this.recomputeActivation(true, "rescan");
+    this.syncFocusMaskLayer();
+    return { ok: true, status: this.buildStatus() };
+  }
+
+  private async handleRenameLayout(variantId: string, name: string): Promise<ContentResponse> {
+    if (this.adapter.isEmbed || !this.currentChannel) {
+      return { ok: false, error: "Layouts require a recognized channel." };
+    }
+    const res = this.masks.buildPresetWithRenamedLayout(variantId, name);
+    if (!res.ok) {
+      return { ok: false, error: res.error };
+    }
+    const saved = await saveChannelPreset(res.preset);
+    if (!saved) {
+      this.storageNotice = "Sync storage full or busy. Could not rename layout.";
+      return { ok: false, error: this.storageNotice };
+    }
+    this.masks.setChannelPreset(saved);
+    this.storageNotice = null;
+    return { ok: true, status: this.buildStatus() };
+  }
+
+  private async handleDeleteLayout(variantId: string): Promise<ContentResponse> {
+    if (this.adapter.isEmbed || !this.currentChannel) {
+      return { ok: false, error: "Layouts require a recognized channel." };
+    }
+    const res = this.masks.buildPresetAfterDeleteLayout(variantId);
+    if (!res.ok) {
+      return { ok: false, error: res.error };
+    }
+    if (res.shouldDeletePreset) {
+      const removed = await deleteChannelPreset(
         this.adapter.platform,
         this.currentChannel.channelId,
       );
-      if (!deleted) {
-        this.storageNotice = "Sync storage busy. Cleared manual masks for this session.";
-      } else {
-        this.storageNotice = null;
+      if (!removed) {
+        this.storageNotice = "Sync storage busy. Could not delete layout.";
+        return { ok: false, error: this.storageNotice };
+      }
+      this.masks.setChannelPreset(null);
+      this.storageNotice = null;
+    } else if (res.nextPreset) {
+      const saved = await saveChannelPreset(res.nextPreset);
+      if (!saved) {
+        this.storageNotice = "Sync storage full or busy. Could not delete layout.";
+        return { ok: false, error: this.storageNotice };
+      }
+      this.masks.setChannelPreset(saved);
+      this.storageNotice = null;
+    }
+    this.cvSession.resetVerifiedManualTracker();
+    this.recomputeActivation(true, "rescan");
+    this.syncFocusMaskLayer();
+    return { ok: true, status: this.buildStatus() };
+  }
+
+  private async handleClearBoardRect(): Promise<ContentResponse> {
+    this.masks.setSessionManualBoardRect(null);
+
+    if (
+      !this.adapter.isEmbed &&
+      this.currentChannel &&
+      this.masks.getActiveVariant()?.manualBoardRect
+    ) {
+      const res = this.masks.buildPresetWithManualBoardRect(
+        this.adapter.platform,
+        this.currentChannel,
+        null,
+      );
+      if (res.ok) {
+        if (res.shouldDeletePreset) {
+          const removed = await deleteChannelPreset(
+            this.adapter.platform,
+            this.currentChannel.channelId,
+          );
+          if (removed) {
+            this.masks.setChannelPreset(null);
+            this.storageNotice = null;
+          } else {
+            this.storageNotice = "Sync storage busy. Could not clear channel board area.";
+          }
+        } else if (res.nextPreset) {
+          const saved = await saveChannelPreset(res.nextPreset);
+          if (saved) {
+            this.masks.setChannelPreset(saved);
+            this.storageNotice = null;
+          } else {
+            this.storageNotice = "Sync storage full or busy. Could not clear channel board area.";
+          }
+        }
       }
     }
 
-    // Clear manual masks only; never delete cached ROIs or suppress AUTO masks.
-    const clearedCount = this.masks.clearAllManualMasks();
+    this.recomputeActivation(false, "auto");
+    this.syncFocusMaskLayer();
+    return { ok: true, status: this.buildStatus() };
+  }
+
+  private async handleClearMasks(): Promise<number> {
+    const clearRes = this.masks.buildPresetAfterClearActiveMasks();
+    if (clearRes.clearedCount === 0) {
+      return 0;
+    }
+
+    if (!this.adapter.isEmbed && this.currentChannel) {
+      if (clearRes.shouldDeletePreset) {
+        const deleted = await deleteChannelPreset(
+          this.adapter.platform,
+          this.currentChannel.channelId,
+        );
+        if (deleted) {
+          this.masks.setChannelPreset(null);
+          this.storageNotice = null;
+        } else {
+          this.masks.setChannelPreset(null);
+          this.storageNotice = "Sync storage busy. Cleared manual masks for this session.";
+        }
+      } else if (clearRes.nextPreset) {
+        const saved = await saveChannelPreset(clearRes.nextPreset);
+        if (saved) {
+          this.masks.setChannelPreset(saved);
+          this.storageNotice = null;
+        } else {
+          this.masks.setChannelPreset(clearRes.nextPreset);
+          this.storageNotice = "Sync storage busy. Cleared active layout masks for this session.";
+        }
+      }
+    }
+
     this.cvSession.resetVerifiedManualTracker();
 
     // Recompute activation and trigger an immediate rescan so any previously blocked
     // AUTO masks re-attach cleanly even when the video is paused.
     this.recomputeActivation(false, "rescan");
-    return clearedCount;
+    this.syncFocusMaskLayer();
+    return clearRes.clearedCount;
   }
 
   private buildStatus(): PageStatus {
@@ -1818,6 +2151,11 @@ export class PlayerController {
         preserveFrozenAuto,
         isVerifiedVisible,
       }),
+      activeVariantId: this.masks.getActiveVariantId(),
+      layouts: this.masks.getLayoutsSummary(),
+      boardFocusEnabled: this.settings.boardFocusEnabled,
+      boardFocusActive: this.focusMaskLayer.isActive(),
+      hasManualBoardRect: this.masks.getEffectiveManualBoardRect() !== null,
     };
   }
 

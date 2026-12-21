@@ -6,6 +6,7 @@
 import { clamp, normalizeRect, round4 } from "../geometry/content-rect.js";
 import type {
   ActivationMode,
+  BoardFocusStyle,
   CachedChannelRois,
   CachedRoiEntry,
   ChannelPreset,
@@ -21,6 +22,10 @@ import type {
 } from "../types.js";
 
 export const SCHEMA_VERSION = 1 as const;
+
+export const DEFAULT_BOARD_FOCUS_COLOR = "#12151c";
+export const MAX_USER_LAYOUTS_PER_CHANNEL = 6;
+export const MAX_MASKS_PER_USER_LAYOUT = 8;
 
 export const DEFAULT_SOLID_COLORS: Readonly<Record<SolidColorVariant, string>> = {
   slate: "#1e222a",
@@ -42,6 +47,9 @@ export const DEFAULT_USER_SETTINGS: Readonly<UserSettings> = {
   guessEvalEnabled: false,
   streamerMode: false,
   hideYoutubeProgressBar: false,
+  boardFocusEnabled: false,
+  boardFocusStyle: "solid",
+  boardFocusColor: DEFAULT_BOARD_FOCUS_COLOR,
   channelRules: {},
 };
 
@@ -51,14 +59,27 @@ const VALID_PLATFORMS = new Set<PlatformId>(["youtube", "twitch"]);
 const VALID_ROLES = new Set<MaskRole>(["eval", "lines", "custom"]);
 const VALID_STYLES = new Set<MaskFillStyle>(["sampled", "solid", "blur"]);
 const VALID_SOLID_VARIANTS = new Set<SolidColorVariant>(["slate", "black"]);
+const VALID_BOARD_FOCUS_STYLES = new Set<BoardFocusStyle>(["solid", "frosted"]);
 const VALID_ACTIVATION_MODES = new Set<ActivationMode>([
   "smart_auto",
   "always_on",
   "manual_only",
 ]);
+const OPAQUE_HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Validate and normalize an opaque 6-digit hex color ("#rrggbb").
+ * Rejects shorthand (#RGB), alpha hex (#RGBA / #RRGGBBAA), rgb(), CSS color names, and non-strings.
+ */
+export function normalizeOpaqueHexColor(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!OPAQUE_HEX_COLOR_RE.test(trimmed)) return undefined;
+  return trimmed.toLowerCase();
 }
 
 /**
@@ -74,15 +95,15 @@ export function sanitizeMaskStyle(role: MaskRole, style: MaskFillStyle): MaskFil
 }
 
 /**
- * Resolve the effective fill style and solid variant at render time, honoring:
+ * Resolve the effective fill style, solid variant, and optional opaque custom color at render time, honoring:
  * 1. role === "eval" non-blur invariant
  * 2. Degraded canvas readback fallback to Flat Dark Slate ("solid" + "slate")
  */
 export function resolveEffectiveFill(
-  mask: Pick<MaskDefinition, "role" | "style" | "solidVariant">,
+  mask: Pick<MaskDefinition, "role" | "style" | "solidVariant" | "customColor">,
   settings: Pick<UserSettings, "defaultSolidVariant">,
   canvasDegraded: boolean,
-): { style: MaskFillStyle; solidVariant: SolidColorVariant } {
+): { style: MaskFillStyle; solidVariant: SolidColorVariant; customColor?: string } {
   const safeStyle = sanitizeMaskStyle(mask.role, mask.style);
   const solidVariant = mask.solidVariant ?? settings.defaultSolidVariant;
 
@@ -91,6 +112,17 @@ export function resolveEffectiveFill(
       style: "solid",
       solidVariant: "slate",
     };
+  }
+
+  if (safeStyle === "solid") {
+    const customColor = normalizeOpaqueHexColor(mask.customColor);
+    if (customColor) {
+      return {
+        style: "solid",
+        solidVariant,
+        customColor,
+      };
+    }
   }
 
   return {
@@ -148,6 +180,16 @@ export function normalizeMaskDefinition(
     normalized.solidVariant = input.solidVariant as SolidColorVariant;
   }
 
+  if (style === "solid") {
+    const customColor = normalizeOpaqueHexColor(input.customColor);
+    if (customColor) {
+      normalized.customColor = customColor;
+      if (!normalized.solidVariant) {
+        normalized.solidVariant = "slate";
+      }
+    }
+  }
+
   if (typeof input.label === "string") {
     const trimmed = input.label.trim();
     if (trimmed.length > 0) {
@@ -175,18 +217,21 @@ export function normalizeMaskDefinition(
 
 /**
  * Validate and normalize a LayoutVariant.
+ * Allows empty masks: [] for stored layouts (e.g. newly created or cleared layouts),
+ * caps stored masks at MAX_MASKS_PER_USER_LAYOUT, and normalizes optional manualBoardRect.
  */
 export function normalizeLayoutVariant(
   input: unknown,
   fallbackId = "v1",
 ): LayoutVariant | null {
   if (!isRecord(input)) return null;
-  if (!Array.isArray(input.masks) || input.masks.length === 0) return null;
+  if (!Array.isArray(input.masks)) return null;
 
   const masks: MaskDefinition[] = [];
   const seenIds = new Set<string>();
 
   for (let i = 0; i < input.masks.length; i++) {
+    if (masks.length >= MAX_MASKS_PER_USER_LAYOUT) break;
     const normalized = normalizeMaskDefinition(input.masks[i], `m${i + 1}`);
     if (!normalized) continue;
     let uniqueId = normalized.id;
@@ -197,8 +242,6 @@ export function normalizeLayoutVariant(
     seenIds.add(uniqueId);
     masks.push({ ...normalized, id: uniqueId });
   }
-
-  if (masks.length === 0) return null;
 
   const rawId = typeof input.id === "string" ? input.id.trim() : "";
   const id = rawId.length > 0 ? rawId.slice(0, 32) : fallbackId;
@@ -222,6 +265,18 @@ export function normalizeLayoutVariant(
 
   if (input.verificationMode === "verified" || input.verificationMode === "static") {
     variant.verificationMode = input.verificationMode;
+  }
+
+  if (isRecord(input.manualBoardRect)) {
+    const manualBoardRect = normalizeRect({
+      x: Number(input.manualBoardRect.x),
+      y: Number(input.manualBoardRect.y),
+      w: Number(input.manualBoardRect.w),
+      h: Number(input.manualBoardRect.h),
+    });
+    if (manualBoardRect) {
+      variant.manualBoardRect = manualBoardRect;
+    }
   }
 
   return variant;
@@ -648,7 +703,20 @@ export function normalizeCachedChannelRois(input: unknown): CachedChannelRois | 
 }
 
 /**
+ * Resolve the active LayoutVariant for a ChannelPreset (matching activeVariantId or falling back to variants[0]).
+ */
+export function resolveActiveVariant(preset: ChannelPreset): LayoutVariant | null {
+  if (preset.variants.length === 0) return null;
+  if (typeof preset.activeVariantId === "string" && preset.activeVariantId.length > 0) {
+    const matched = preset.variants.find((variant) => variant.id === preset.activeVariantId);
+    if (matched) return matched;
+  }
+  return preset.variants[0] ?? null;
+}
+
+/**
  * Validate and normalize a Schema v1 ChannelPreset.
+ * Caps stored variants at MAX_USER_LAYOUTS_PER_CHANNEL and heals activeVariantId when present.
  */
 export function normalizeChannelPreset(input: unknown): ChannelPreset | null {
   if (!isRecord(input)) return null;
@@ -668,6 +736,7 @@ export function normalizeChannelPreset(input: unknown): ChannelPreset | null {
   const seenIds = new Set<string>();
 
   for (let i = 0; i < input.variants.length; i++) {
+    if (variants.length >= MAX_USER_LAYOUTS_PER_CHANNEL) break;
     const variant = normalizeLayoutVariant(input.variants[i], `v${i + 1}`);
     if (!variant) continue;
     let uniqueId = variant.id;
@@ -699,6 +768,13 @@ export function normalizeChannelPreset(input: unknown): ChannelPreset | null {
     if (trimmed.length > 0) {
       preset.displayName = trimmed.slice(0, 80);
     }
+  }
+
+  if (input.activeVariantId !== undefined) {
+    const rawActive =
+      typeof input.activeVariantId === "string" ? input.activeVariantId.trim() : "";
+    preset.activeVariantId =
+      rawActive.length > 0 && seenIds.has(rawActive) ? rawActive : variants[0]!.id;
   }
 
   return preset;
@@ -749,6 +825,15 @@ export function normalizeUserSettings(input: unknown): UserSettings {
       ? Math.round(clamp(input.hoverPeekDelayMs, 150, 3_000))
       : DEFAULT_USER_SETTINGS.hoverPeekDelayMs;
 
+  const boardFocusStyle: BoardFocusStyle =
+    typeof input.boardFocusStyle === "string" &&
+    VALID_BOARD_FOCUS_STYLES.has(input.boardFocusStyle as BoardFocusStyle)
+      ? (input.boardFocusStyle as BoardFocusStyle)
+      : DEFAULT_USER_SETTINGS.boardFocusStyle;
+
+  const boardFocusColor =
+    normalizeOpaqueHexColor(input.boardFocusColor) ?? DEFAULT_USER_SETTINGS.boardFocusColor;
+
   return {
     schemaVersion: SCHEMA_VERSION,
     enabled: typeof input.enabled === "boolean" ? input.enabled : DEFAULT_USER_SETTINGS.enabled,
@@ -782,6 +867,12 @@ export function normalizeUserSettings(input: unknown): UserSettings {
       typeof input.hideYoutubeProgressBar === "boolean"
         ? input.hideYoutubeProgressBar
         : DEFAULT_USER_SETTINGS.hideYoutubeProgressBar,
+    boardFocusEnabled:
+      typeof input.boardFocusEnabled === "boolean"
+        ? input.boardFocusEnabled
+        : DEFAULT_USER_SETTINGS.boardFocusEnabled,
+    boardFocusStyle,
+    boardFocusColor,
     channelRules: normalizeChannelRules(input.channelRules),
   };
 }
@@ -797,6 +888,7 @@ export function createMaskDefinition(
   options?: {
     style?: MaskFillStyle;
     solidVariant?: SolidColorVariant;
+    customColor?: string;
     label?: string;
     verificationMode?: "verified" | "static";
     boardSide?: "left" | "right";
@@ -815,7 +907,20 @@ export function createMaskDefinition(
     style,
   };
   if (style === "solid") {
-    mask.solidVariant = options?.solidVariant ?? settings.defaultSolidVariant;
+    const validSolidVariant =
+      options?.solidVariant && VALID_SOLID_VARIANTS.has(options.solidVariant)
+        ? options.solidVariant
+        : undefined;
+    const safeDefaultSolid: SolidColorVariant = VALID_SOLID_VARIANTS.has(
+      settings.defaultSolidVariant,
+    )
+      ? settings.defaultSolidVariant
+      : "slate";
+    const customColor = normalizeOpaqueHexColor(options?.customColor);
+    mask.solidVariant = validSolidVariant ?? (customColor ? "slate" : safeDefaultSolid);
+    if (customColor) {
+      mask.customColor = customColor;
+    }
   }
   if (options?.label) {
     const trimmed = options.label.trim();
@@ -840,9 +945,9 @@ export function createMaskDefinition(
 }
 
 /**
- * Return a new MaskDefinition with updated role, style, solidVariant, rect, and/or hidden flag.
+ * Return a new MaskDefinition with updated role, style, solidVariant, customColor, rect, and/or hidden flag.
  * Strictly enforces the eval non-blur invariant (auto-falling back to "sampled" if a blurred
- * mask is switched to role === "eval").
+ * mask is switched to role === "eval") and opaque "#rrggbb" customColor validation.
  */
 export function updateMaskDefinition(
   existing: MaskDefinition,
@@ -850,6 +955,7 @@ export function updateMaskDefinition(
     role?: MaskRole;
     style?: MaskFillStyle;
     solidVariant?: SolidColorVariant;
+    customColor?: string | null;
     rect?: NormalizedRect;
     label?: string;
     verificationMode?: "verified" | "static";
@@ -877,7 +983,33 @@ export function updateMaskDefinition(
   };
 
   if (nextStyle === "solid") {
-    updated.solidVariant = patch.solidVariant ?? existing.solidVariant ?? defaultSolidVariant;
+    const safeDefaultSolid: SolidColorVariant = VALID_SOLID_VARIANTS.has(defaultSolidVariant)
+      ? defaultSolidVariant
+      : "slate";
+    const validPatchSolid =
+      patch.solidVariant && VALID_SOLID_VARIANTS.has(patch.solidVariant)
+        ? patch.solidVariant
+        : undefined;
+    const validExistingSolid =
+      existing.solidVariant && VALID_SOLID_VARIANTS.has(existing.solidVariant)
+        ? existing.solidVariant
+        : undefined;
+
+    let nextCustomColor: string | undefined;
+    if (patch.customColor === null) {
+      nextCustomColor = undefined;
+    } else if (patch.customColor !== undefined) {
+      const normalizedColor = normalizeOpaqueHexColor(patch.customColor);
+      nextCustomColor = normalizedColor ?? normalizeOpaqueHexColor(existing.customColor);
+    } else {
+      nextCustomColor = normalizeOpaqueHexColor(existing.customColor);
+    }
+
+    updated.solidVariant =
+      validPatchSolid ?? validExistingSolid ?? (nextCustomColor ? "slate" : safeDefaultSolid);
+    if (nextCustomColor) {
+      updated.customColor = nextCustomColor;
+    }
   }
 
   const nextLabel = patch.label !== undefined ? patch.label.trim() : existing.label;

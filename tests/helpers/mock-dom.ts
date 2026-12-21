@@ -510,6 +510,11 @@ export function buildSamplePageStatus(overrides: Partial<PageStatus> = {}): Page
     defaultSolidVariant: settings.defaultSolidVariant,
     settings,
     shareCode: "KB1:testcode",
+    activeVariantId: null,
+    layouts: [],
+    boardFocusEnabled: settings.boardFocusEnabled,
+    boardFocusActive: false,
+    hasManualBoardRect: false,
     ...overrides,
   };
 }

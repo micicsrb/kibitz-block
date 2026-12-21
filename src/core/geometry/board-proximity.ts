@@ -20,10 +20,11 @@ export interface BoardProximityMaskCandidate {
 export interface HotkeyPeekOptions {
   readonly guessEvalEnabled: boolean;
   readonly peekHoveredBoardOnly: boolean;
+  readonly boardFocusActive?: boolean;
 }
 
 export type HotkeyPeekAction =
-  | { readonly kind: "peek"; readonly maskIds: readonly string[] }
+  | { readonly kind: "peek"; readonly maskIds: readonly string[]; readonly peekBoardFocus?: boolean }
   | { readonly kind: "guess"; readonly maskId: string }
   | { readonly kind: "none" };
 
@@ -161,12 +162,17 @@ export function findHoveredBoardEvalMask<T extends BoardProximityMaskCandidate>(
 
 /**
  * Resolve the exact masks targeted by a hold-`E` / Guess-the-Eval hotkey press:
- * - Zero `eval` masks active -> falls back to peeking active non-eval masks.
- * - 1+ `eval` masks active -> targets `eval` masks ONLY (never exposes masked lines/custom boxes).
- * - 1 `eval` mask -> always targets it regardless of pointer position.
- * - 2+ `eval` masks + `peekHoveredBoardOnly` + pointer in one board region -> targets only that bar.
- * - Pointer outside all boards (or `peekHoveredBoardOnly` false) -> peeks all `eval` masks (Guess off)
- *   or opens Guess-the-Eval on the largest unpeeked `eval` mask by area (Guess on).
+ * - When `boardFocusActive` is true:
+ *   - If `guessEvalEnabled` AND 1+ `eval` masks are active -> keeps Guess-the-Eval resolution so
+ *     the Guess Picker opens FIRST before fading Board Focus.
+ *   - Otherwise -> fades Board Focus AND peeks all active masks together (even with 0 masks).
+ * - When `boardFocusActive` is false/omitted:
+ *   - Zero `eval` masks active -> falls back to peeking active non-eval masks.
+ *   - 1+ `eval` masks active -> targets `eval` masks ONLY (never exposes masked lines/custom boxes).
+ *   - 1 `eval` mask -> always targets it regardless of pointer position.
+ *   - 2+ `eval` masks + `peekHoveredBoardOnly` + pointer in one board region -> targets only that bar.
+ *   - Pointer outside all boards (or `peekHoveredBoardOnly` false) -> peeks all `eval` masks (Guess off)
+ *     or opens Guess-the-Eval on the largest unpeeked `eval` mask by area (Guess on).
  */
 export function resolveHotkeyPeekAction(
   candidates: readonly BoardProximityMaskCandidate[],
@@ -175,6 +181,17 @@ export function resolveHotkeyPeekAction(
   options: HotkeyPeekOptions,
 ): HotkeyPeekAction {
   const evalMasks = candidates.filter((c) => c.role === "eval");
+
+  if (options.boardFocusActive === true) {
+    if (!options.guessEvalEnabled || evalMasks.length === 0) {
+      return {
+        kind: "peek",
+        maskIds: candidates.map((c) => c.id),
+        peekBoardFocus: true,
+      };
+    }
+  }
+
   if (evalMasks.length === 0) {
     const nonEvalIds = candidates.filter((c) => c.role !== "eval").map((c) => c.id);
     return nonEvalIds.length > 0 ? { kind: "peek", maskIds: nonEvalIds } : { kind: "none" };

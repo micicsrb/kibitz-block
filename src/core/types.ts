@@ -23,6 +23,9 @@ export type MaskFillStyle = "sampled" | "solid" | "blur";
 /** User-selectable solid color palette variants when style === "solid" (or fallback). */
 export type SolidColorVariant = "slate" | "black";
 
+/** Backdrop style options for Board Focus Mode surround panels. */
+export type BoardFocusStyle = "solid" | "frosted";
+
 /** Global extension activation behavior. */
 export type ActivationMode = "smart_auto" | "always_on" | "manual_only";
 
@@ -80,6 +83,8 @@ export interface MaskDefinition {
   style: MaskFillStyle;
   /** Optional explicit solid shade when style === "solid"; defaults to UserSettings.defaultSolidVariant. */
   solidVariant?: SolidColorVariant;
+  /** Optional opaque 6-digit hex color ("#rrggbb") applied when style === "solid". */
+  customColor?: string;
   /** Optional short human-readable label (e.g. "Eval Bar", "Engine Lines"). */
   label?: string;
   /**
@@ -122,6 +127,8 @@ export interface LayoutVariant {
    * "static": apply unconditionally (used for degraded/shielded canvas or user-forced static masks).
    */
   verificationMode?: "verified" | "static";
+  /** Optional manual board focus rectangle for eval-bar-less streams. */
+  manualBoardRect?: NormalizedRect;
 }
 
 /**
@@ -144,8 +151,19 @@ export interface ChannelPreset {
   displayName?: string;
   /** Ordered list of layout variants evaluated for this channel. */
   variants: LayoutVariant[];
+  /** Optional active layout variant ID within `variants` (defaults to `variants[0].id`). */
+  activeVariantId?: string;
   /** Epoch milliseconds of last user create/edit. */
   updatedAt: number;
+}
+
+/** Compact per-layout summary exposed to Popup and status callers. */
+export interface LayoutSummary {
+  id: string;
+  name: string;
+  maskCount: number;
+  active: boolean;
+  hasManualBoardRect: boolean;
 }
 
 /**
@@ -196,9 +214,18 @@ export interface UserSettings {
   streamerMode: boolean;
   /** Hides YouTube scrubber progress bar, chapter markers, and video duration (default false). */
   hideYoutubeProgressBar: boolean;
+  /** Enable Board Focus Mode surround framing around the primary chessboard (default false). */
+  boardFocusEnabled: boolean;
+  /** Board Focus Mode backdrop style ("solid" matte or "frosted" blur, default "solid"). */
+  boardFocusStyle: BoardFocusStyle;
+  /** Board Focus Mode opaque hex matte color ("#rrggbb", default "#12151c"). */
+  boardFocusColor: string;
   /** Persistent per-channel allowlist/blocklist keyed by "<platform>:<canonicalChannelId>". */
   channelRules: Record<string, ChannelRule>;
 }
+
+/** Alias for global extension settings persisted under "settings:v1". */
+export type ExtensionSettings = UserSettings;
 
 /** Single auto-detected eval bar ROI cached per channel in storage.local. */
 export interface CachedRoiEntry {

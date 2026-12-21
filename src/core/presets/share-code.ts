@@ -20,6 +20,7 @@ import type {
 import {
   canonicalizeChannelId,
   normalizeChannelPreset,
+  normalizeOpaqueHexColor,
   SCHEMA_VERSION,
 } from "./schema.js";
 
@@ -207,10 +208,10 @@ export function decodeBase64Url(encoded: string): Uint8Array | null {
 
 function validateStrictRect(
   input: unknown,
-  path: string,
+  fieldPath: string,
 ): { ok: true; rect: NormalizedRect } | { ok: false; error: string } {
   if (!isRecord(input)) {
-    return { ok: false, error: `${path}.rect must be an object.` };
+    return { ok: false, error: `${fieldPath} must be an object.` };
   }
 
   const { x, y, w, h } = input;
@@ -224,25 +225,25 @@ function validateStrictRect(
     !Number.isFinite(w) ||
     !Number.isFinite(h)
   ) {
-    return { ok: false, error: `${path}.rect coordinates must be finite numbers.` };
+    return { ok: false, error: `${fieldPath} coordinates must be finite numbers.` };
   }
 
   if (x < 0 || x > 1 || y < 0 || y > 1) {
-    return { ok: false, error: `${path}.rect origin (x, y) must be within [0, 1].` };
+    return { ok: false, error: `${fieldPath} origin (x, y) must be within [0, 1].` };
   }
 
   if (w <= 0 || w > 1 || h <= 0 || h > 1) {
-    return { ok: false, error: `${path}.rect size (w, h) must be within (0, 1].` };
+    return { ok: false, error: `${fieldPath} size (w, h) must be within (0, 1].` };
   }
 
   // Allow tiny 1e-4 tolerance for floating point sum while rejecting clearly out-of-frame boxes.
   if (x + w > 1.0001 || y + h > 1.0001) {
-    return { ok: false, error: `${path}.rect extends outside [0, 1] video bounds.` };
+    return { ok: false, error: `${fieldPath} extends outside [0, 1] video bounds.` };
   }
 
   const normalized = normalizeRect({ x, y, w, h });
   if (!normalized) {
-    return { ok: false, error: `${path}.rect collapses to empty area after 4-decimal rounding.` };
+    return { ok: false, error: `${fieldPath} collapses to empty area after 4-decimal rounding.` };
   }
 
   return { ok: true, rect: normalized };
@@ -278,7 +279,7 @@ function validateStrictMask(
     };
   }
 
-  const rectResult = validateStrictRect(input.rect, path);
+  const rectResult = validateStrictRect(input.rect, `${path}.rect`);
   if (!rectResult.ok) {
     return rectResult;
   }
@@ -298,6 +299,26 @@ function validateStrictMask(
       return { ok: false, error: `${path}.solidVariant must be "slate" or "black".` };
     }
     mask.solidVariant = input.solidVariant as SolidColorVariant;
+  }
+
+  if (input.customColor !== undefined) {
+    if (style !== "solid") {
+      return {
+        ok: false,
+        error: `${path}.customColor is only permitted when style is "solid".`,
+      };
+    }
+    const normalizedColor = normalizeOpaqueHexColor(input.customColor);
+    if (!normalizedColor) {
+      return {
+        ok: false,
+        error: `${path}.customColor must be an opaque 6-digit hex color ("#rrggbb").`,
+      };
+    }
+    mask.customColor = normalizedColor;
+    if (!mask.solidVariant) {
+      mask.solidVariant = "slate";
+    }
   }
 
   if (input.label !== undefined) {
@@ -414,6 +435,17 @@ function validateStrictVariant(
     variant.verificationMode = input.verificationMode;
   }
 
+  if (input.manualBoardRect !== undefined) {
+    const boardRectResult = validateStrictRect(
+      input.manualBoardRect,
+      `${path}.manualBoardRect`,
+    );
+    if (!boardRectResult.ok) {
+      return boardRectResult;
+    }
+    variant.manualBoardRect = boardRectResult.rect;
+  }
+
   return { ok: true, variant };
 }
 
@@ -513,10 +545,27 @@ export function validateShareCodePayload(input: unknown): ShareCodeDecodeResult 
 
 /**
  * Encode a validated ShareCodePayload into a compact `KB1:<url-safe-base64>` string.
- * Throws if the payload violates Schema v1 or attempts to use blur on an eval mask.
+ * Strips empty variants (masks.length === 0) before encoding for v1.0.1 decoder compatibility,
+ * and throws an explicit Error if all variants are empty or if Schema v1 validation fails.
  */
 export function encodeShareCode(payload: ShareCodePayload): string {
-  const validated = validateShareCodePayload(payload);
+  let candidate: unknown = payload;
+  if (isRecord(payload) && Array.isArray(payload.variants)) {
+    const nonEmptyVariants = payload.variants.filter(
+      (variant) => !(isRecord(variant) && Array.isArray(variant.masks) && variant.masks.length === 0),
+    );
+    if (nonEmptyVariants.length === 0) {
+      throw new Error(
+        "Cannot encode Share Code: all layout variants are empty (at least one mask is required).",
+      );
+    }
+    candidate = {
+      ...payload,
+      variants: nonEmptyVariants,
+    };
+  }
+
+  const validated = validateShareCodePayload(candidate);
   if (!validated.ok) {
     throw new Error(`Invalid ShareCodePayload: ${validated.error}`);
   }
@@ -571,13 +620,17 @@ export function decodeShareCode(raw: string): ShareCodeDecodeResult {
 
 /**
  * Convert a stored ChannelPreset into a ShareCodePayload ready for encodeShareCode().
+ * Strips empty stored layout variants (masks.length === 0) for v1.0.1 compatibility.
  */
 export function channelPresetToSharePayload(preset: ChannelPreset): ShareCodePayload {
+  const nonEmptyVariants = preset.variants.filter(
+    (variant) => Array.isArray(variant.masks) && variant.masks.length > 0,
+  );
   const payload: ShareCodePayload = {
     schemaVersion: SCHEMA_VERSION,
     platform: preset.platform,
     channelId: preset.channelId,
-    variants: preset.variants,
+    variants: nonEmptyVariants,
   };
   if (preset.displayName) {
     payload.displayName = preset.displayName;

@@ -10,16 +10,23 @@ import {
   createCachedRoiKey,
   createChannelPresetKey,
   createChannelRuleKey,
+  createMaskDefinition,
+  DEFAULT_BOARD_FOCUS_COLOR,
   DEFAULT_USER_SETTINGS,
   getChannelRule,
+  MAX_MASKS_PER_USER_LAYOUT,
+  MAX_USER_LAYOUTS_PER_CHANNEL,
   normalizeCachedChannelRois,
   normalizeChannelPreset,
   normalizeChannelRules,
+  normalizeLayoutVariant,
   normalizeMaskDefinition,
+  normalizeOpaqueHexColor,
   normalizeRecordedPeekKey,
   normalizeUserSettings,
   parseChannelRuleKey,
   PLAYER_SHORTCUT_WARNINGS,
+  resolveActiveVariant,
   resolveEffectiveFill,
   sanitizeMaskStyle,
   updateChannelRules,
@@ -401,5 +408,174 @@ describe("presets schema v1", () => {
     rules = updateChannelRules(rules, "youtube", "@gothamchess", null);
     expect(getChannelRule(rules, "youtube", "@gothamchess")).toBeNull();
     expect(rules).toEqual({});
+  });
+
+  it("validates opaque 6-digit hex colors and Board Focus UserSettings defaults", () => {
+    expect(DEFAULT_BOARD_FOCUS_COLOR).toBe("#12151c");
+    expect(MAX_USER_LAYOUTS_PER_CHANNEL).toBe(6);
+    expect(MAX_MASKS_PER_USER_LAYOUT).toBe(8);
+
+    expect(normalizeOpaqueHexColor("#AbCdEf")).toBe("#abcdef");
+    expect(normalizeOpaqueHexColor("  #00FF88  ")).toBe("#00ff88");
+    expect(normalizeOpaqueHexColor("#fff")).toBeUndefined();
+    expect(normalizeOpaqueHexColor("#1234")).toBeUndefined();
+    expect(normalizeOpaqueHexColor("#12345680")).toBeUndefined();
+    expect(normalizeOpaqueHexColor("123456")).toBeUndefined();
+    expect(normalizeOpaqueHexColor("rgb(0,0,0)")).toBeUndefined();
+    expect(normalizeOpaqueHexColor("red")).toBeUndefined();
+    expect(normalizeOpaqueHexColor(null)).toBeUndefined();
+    expect(normalizeOpaqueHexColor(123456)).toBeUndefined();
+
+    const defaults = normalizeUserSettings({ schemaVersion: 1 });
+    expect(defaults.boardFocusEnabled).toBe(false);
+    expect(defaults.boardFocusStyle).toBe("solid");
+    expect(defaults.boardFocusColor).toBe("#12151c");
+
+    const customFocus = normalizeUserSettings({
+      boardFocusEnabled: true,
+      boardFocusStyle: "frosted",
+      boardFocusColor: " #2A3B4C ",
+    });
+    expect(customFocus.boardFocusEnabled).toBe(true);
+    expect(customFocus.boardFocusStyle).toBe("frosted");
+    expect(customFocus.boardFocusColor).toBe("#2a3b4c");
+
+    const invalidFocus = normalizeUserSettings({
+      boardFocusEnabled: "yes",
+      boardFocusStyle: "blur",
+      boardFocusColor: "#12345680",
+    });
+    expect(invalidFocus.boardFocusEnabled).toBe(false);
+    expect(invalidFocus.boardFocusStyle).toBe("solid");
+    expect(invalidFocus.boardFocusColor).toBe("#12151c");
+  });
+
+  it("validates customColor strictly on solid masks and enforces solidVariant compatibility", () => {
+    const normalized = normalizeMaskDefinition({
+      id: "m1",
+      rect: { x: 0.05, y: 0.05, w: 0.03, h: 0.9 },
+      role: "eval",
+      style: "solid",
+      customColor: " #FFAA00 ",
+    });
+    expect(normalized).toEqual({
+      id: "m1",
+      rect: { x: 0.05, y: 0.05, w: 0.03, h: 0.9 },
+      role: "eval",
+      style: "solid",
+      solidVariant: "slate",
+      customColor: "#ffaa00",
+    });
+
+    // Reject hex inside solidVariant while keeping valid customColor with slate fallback.
+    const badSolidVariant = normalizeMaskDefinition({
+      id: "m1",
+      rect: { x: 0.05, y: 0.05, w: 0.03, h: 0.9 },
+      role: "eval",
+      style: "solid",
+      solidVariant: "#ffaa00",
+      customColor: "#112233",
+    });
+    expect(badSolidVariant?.solidVariant).toBe("slate");
+    expect(badSolidVariant?.customColor).toBe("#112233");
+
+    // Drop customColor on non-solid styles.
+    const sampledWithColor = normalizeMaskDefinition({
+      id: "m2",
+      rect: { x: 0.05, y: 0.05, w: 0.03, h: 0.9 },
+      role: "eval",
+      style: "sampled",
+      customColor: "#112233",
+    });
+    expect(sampledWithColor?.customColor).toBeUndefined();
+
+    // createMaskDefinition sets slate fallback & lowercase customColor on solid style.
+    const created = createMaskDefinition(
+      "m3",
+      { x: 0.1, y: 0.1, w: 0.03, h: 0.8 },
+      { defaultMaskStyle: "solid", defaultSolidVariant: "black" },
+      "eval",
+      { style: "solid", customColor: "#0F1E2D" },
+    );
+    expect(created?.solidVariant).toBe("slate");
+    expect(created?.customColor).toBe("#0f1e2d");
+
+    // resolveEffectiveFill returns customColor only when effective style is "solid".
+    expect(
+      resolveEffectiveFill(
+        { role: "eval", style: "solid", solidVariant: "slate", customColor: "#0F1E2D" },
+        { defaultSolidVariant: "slate" },
+        false,
+      ),
+    ).toEqual({ style: "solid", solidVariant: "slate", customColor: "#0f1e2d" });
+
+    // updateMaskDefinition supports setting, ignoring invalid, clearing via null, and dropping on style change.
+    const updatedInvalid = updateMaskDefinition(created!, { customColor: "#12345680" });
+    expect(updatedInvalid?.customColor).toBe("#0f1e2d");
+    const updatedCleared = updateMaskDefinition(created!, { customColor: null });
+    expect(updatedCleared?.customColor).toBeUndefined();
+    expect(updatedCleared?.solidVariant).toBe("slate");
+    const switchedToSampled = updateMaskDefinition(created!, { style: "sampled" });
+    expect(switchedToSampled?.customColor).toBeUndefined();
+    expect(switchedToSampled?.solidVariant).toBeUndefined();
+  });
+
+  it("allows empty stored layout variants, normalizes manualBoardRect, caps layouts/masks, and heals activeVariantId", () => {
+    expect(normalizeLayoutVariant({ id: "v1", name: "Bad", masks: "nope" })).toBeNull();
+
+    const emptyVariant = normalizeLayoutVariant({
+      id: "studio",
+      name: "Studio",
+      masks: [],
+      manualBoardRect: { x: 0.12345, y: 0.08, w: 0.55, h: 0.84 },
+    });
+    expect(emptyVariant).toEqual({
+      id: "studio",
+      name: "Studio",
+      masks: [],
+      manualBoardRect: { x: 0.1235, y: 0.08, w: 0.55, h: 0.84 },
+    });
+
+    const tooManyMasks = normalizeLayoutVariant({
+      id: "v1",
+      name: "Full",
+      masks: Array.from({ length: 10 }, (_, idx) => ({
+        id: `m${idx + 1}`,
+        rect: { x: 0.02 * (idx + 1), y: 0.05, w: 0.02, h: 0.8 },
+        role: "eval",
+        style: "solid",
+      })),
+    });
+    expect(tooManyMasks?.masks).toHaveLength(MAX_MASKS_PER_USER_LAYOUT);
+
+    const cappedPreset = normalizeChannelPreset({
+      schemaVersion: 1,
+      platform: "youtube",
+      channelId: "@gothamchess",
+      updatedAt: 1700000000000,
+      activeVariantId: "v99",
+      variants: Array.from({ length: 8 }, (_, idx) => ({
+        id: `v${idx + 1}`,
+        name: `Layout ${idx + 1}`,
+        masks: [],
+      })),
+    });
+    expect(cappedPreset?.variants).toHaveLength(MAX_USER_LAYOUTS_PER_CHANNEL);
+    expect(cappedPreset?.activeVariantId).toBe("v1");
+    expect(resolveActiveVariant(cappedPreset!)?.id).toBe("v1");
+
+    const validActivePreset = normalizeChannelPreset({
+      schemaVersion: 1,
+      platform: "youtube",
+      channelId: "@gothamchess",
+      updatedAt: 1700000000000,
+      activeVariantId: "v2",
+      variants: [
+        { id: "v1", name: "Default", masks: [] },
+        { id: "v2", name: "Studio", masks: [] },
+      ],
+    });
+    expect(validActivePreset?.activeVariantId).toBe("v2");
+    expect(resolveActiveVariant(validActivePreset!)?.id).toBe("v2");
   });
 });
