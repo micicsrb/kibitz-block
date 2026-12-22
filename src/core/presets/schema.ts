@@ -27,6 +27,63 @@ export const SCHEMA_VERSION = 1 as const;
 export const DEFAULT_BOARD_FOCUS_COLOR = "#12151c";
 export const MAX_USER_LAYOUTS_PER_CHANNEL = 6;
 export const MAX_MASKS_PER_USER_LAYOUT = 8;
+export const MAX_TOTAL_MASKS_PER_CHANNEL = 24;
+export const MAX_MASK_LABEL_LENGTH = 24;
+export const SYNC_QUOTA_BYTES_PER_ITEM = 8_192;
+
+/**
+ * Pure UTF-8 byte length calculation (zero Node Buffer or browser globals).
+ */
+export function utf8ByteLength(str: string): number {
+  let bytes = 0;
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+/**
+ * Compute UTF-8 byte size of a storage.sync item (key + JSON-serialized value),
+ * matching Chromium's QUOTA_BYTES_PER_ITEM (8,192 bytes) limit.
+ */
+export function estimateSyncItemBytes(key: string, value: unknown): number {
+  const serialized = JSON.stringify(value) ?? "";
+  return utf8ByteLength(key) + utf8ByteLength(serialized);
+}
+
+/**
+ * Compute UTF-8 byte size of a ChannelPreset under its canonical storage.sync key.
+ */
+export function estimateChannelPresetSyncBytes(preset: ChannelPreset): number {
+  const key = createChannelPresetKey(preset.platform, preset.channelId);
+  return estimateSyncItemBytes(key, preset);
+}
+
+/**
+ * Count total masks across all layout variants in a ChannelPreset or variant list.
+ */
+export function countTotalPresetMasks(variants: readonly Pick<LayoutVariant, "masks">[]): number {
+  let total = 0;
+  for (const variant of variants) {
+    total += variant.masks.length;
+  }
+  return total;
+}
 
 export const DEFAULT_SOLID_COLORS: Readonly<Record<SolidColorVariant, string>> = {
   slate: "#1e222a",
@@ -177,14 +234,14 @@ export function normalizeMaskDefinition(
     style,
   };
 
-  if (
-    typeof input.solidVariant === "string" &&
-    VALID_SOLID_VARIANTS.has(input.solidVariant as SolidColorVariant)
-  ) {
-    normalized.solidVariant = input.solidVariant as SolidColorVariant;
-  }
-
   if (style === "solid") {
+    if (
+      typeof input.solidVariant === "string" &&
+      VALID_SOLID_VARIANTS.has(input.solidVariant as SolidColorVariant)
+    ) {
+      normalized.solidVariant = input.solidVariant as SolidColorVariant;
+    }
+
     const customColor = normalizeOpaqueHexColor(input.customColor);
     if (customColor) {
       normalized.customColor = customColor;
@@ -197,7 +254,7 @@ export function normalizeMaskDefinition(
   if (typeof input.label === "string") {
     const trimmed = input.label.trim();
     if (trimmed.length > 0) {
-      normalized.label = trimmed.slice(0, 48);
+      normalized.label = trimmed.slice(0, MAX_MASK_LABEL_LENGTH);
     }
   }
 
@@ -208,8 +265,6 @@ export function normalizeMaskDefinition(
     if (input.boardSide === "left" || input.boardSide === "right") {
       normalized.boardSide = input.boardSide;
     }
-  } else if (input.verificationMode === "static") {
-    normalized.verificationMode = "static";
   }
 
   if (input.hidden === true) {
@@ -738,6 +793,7 @@ export function normalizeChannelPreset(input: unknown): ChannelPreset | null {
   if (!Array.isArray(input.variants) || input.variants.length === 0) return null;
   const variants: LayoutVariant[] = [];
   const seenIds = new Set<string>();
+  let remainingMaskBudget = MAX_TOTAL_MASKS_PER_CHANNEL;
 
   for (let i = 0; i < input.variants.length; i++) {
     if (variants.length >= MAX_USER_LAYOUTS_PER_CHANNEL) break;
@@ -749,7 +805,14 @@ export function normalizeChannelPreset(input: unknown): ChannelPreset | null {
       uniqueId = `${variant.id}_${suffix++}`;
     }
     seenIds.add(uniqueId);
-    variants.push({ ...variant, id: uniqueId });
+
+    const boundedMasks =
+      variant.masks.length > remainingMaskBudget
+        ? variant.masks.slice(0, Math.max(0, remainingMaskBudget))
+        : variant.masks;
+    remainingMaskBudget = Math.max(0, remainingMaskBudget - boundedMasks.length);
+
+    variants.push({ ...variant, id: uniqueId, masks: boundedMasks });
   }
 
   if (variants.length === 0) return null;
@@ -826,7 +889,7 @@ export function normalizeUserSettings(input: unknown): UserSettings {
 
   const hoverPeekDelayMs =
     typeof input.hoverPeekDelayMs === "number" && Number.isFinite(input.hoverPeekDelayMs)
-      ? Math.round(clamp(input.hoverPeekDelayMs, 150, 3_000))
+      ? Math.round(clamp(input.hoverPeekDelayMs, 100, 3_000))
       : DEFAULT_USER_SETTINGS.hoverPeekDelayMs;
 
   const boardFocusStyle: BoardFocusStyle =
@@ -940,7 +1003,7 @@ export function createMaskDefinition(
   if (options?.label) {
     const trimmed = options.label.trim();
     if (trimmed.length > 0) {
-      mask.label = trimmed.slice(0, 48);
+      mask.label = trimmed.slice(0, MAX_MASK_LABEL_LENGTH);
     }
   }
   if (role === "eval") {
@@ -950,8 +1013,6 @@ export function createMaskDefinition(
     if (options?.boardSide === "left" || options?.boardSide === "right") {
       mask.boardSide = options.boardSide;
     }
-  } else if (options?.verificationMode === "static") {
-    mask.verificationMode = "static";
   }
   if (options?.hidden === true) {
     mask.hidden = true;
@@ -1029,7 +1090,7 @@ export function updateMaskDefinition(
 
   const nextLabel = patch.label !== undefined ? patch.label.trim() : existing.label;
   if (nextLabel && nextLabel.length > 0) {
-    updated.label = nextLabel.slice(0, 48);
+    updated.label = nextLabel.slice(0, MAX_MASK_LABEL_LENGTH);
   }
 
   if (nextRole === "eval") {
@@ -1041,8 +1102,6 @@ export function updateMaskDefinition(
     if (nextBoardSide === "left" || nextBoardSide === "right") {
       updated.boardSide = nextBoardSide;
     }
-  } else if (patch.verificationMode === "static") {
-    updated.verificationMode = "static";
   }
 
   const nextHidden = patch.hidden !== undefined ? patch.hidden : existing.hidden;

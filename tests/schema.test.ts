@@ -157,7 +157,7 @@ describe("presets schema v1", () => {
       defaultSolidVariant: "black",
     });
     expect(custom.peekDurationMs).toBe(15000);
-    expect(custom.hoverPeekDelayMs).toBe(150);
+    expect(custom.hoverPeekDelayMs).toBe(100);
     expect(custom.peekKey).toBe("e");
     expect(custom.defaultMaskStyle).toBe("solid");
     expect(custom.defaultSolidVariant).toBe("black");

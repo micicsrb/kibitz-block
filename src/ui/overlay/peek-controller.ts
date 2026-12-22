@@ -18,6 +18,8 @@ export interface PeekControllerOptions {
   /** Invoked when `resolveHotkeyAction()` returns `{ kind: "guess", maskId }`. */
   onGuessHotkey: (maskId: string) => void;
   onPeekStateChange: (peeking: ReadonlySet<string>) => void;
+  /** Optional predicate indicating whether Board Focus is currently active. */
+  isBoardFocusActive?: () => boolean;
   /** Optional callback invoked when Board Focus peek state changes. */
   onFocusPeekChange?: (peeking: boolean) => void;
 }
@@ -87,7 +89,10 @@ export class PeekController {
   }
 
   isFocusPeeking(): boolean {
-    return this.focusKeyHeld || this.focusTimedTimer !== null;
+    const hoverFocus =
+      this.hoverActiveIds.size > 0 &&
+      (this.options.isBoardFocusActive ? this.options.isBoardFocusActive() : true);
+    return this.focusKeyHeld || this.focusTimedTimer !== null || hoverFocus;
   }
 
   /**
@@ -158,8 +163,12 @@ export class PeekController {
         window.clearTimeout(pending);
         this.hoverDwellTimers.delete(maskId);
       }
+      const wasNonEmpty = this.hoverActiveIds.size > 0;
       if (this.hoverActiveIds.delete(maskId)) {
         this.emit();
+        if (wasNonEmpty && this.hoverActiveIds.size === 0) {
+          this.emitFocusPeek();
+        }
       }
       return;
     }
@@ -172,14 +181,18 @@ export class PeekController {
       return;
     }
 
-    const delayMs = Math.max(150, this.options.getHoverPeekDelayMs());
+    const delayMs = Math.max(100, this.options.getHoverPeekDelayMs());
     const timerId = window.setTimeout(() => {
       this.hoverDwellTimers.delete(maskId);
       if (!this.options.isEligible() || !this.options.getHoverPeekEnabled()) {
         return;
       }
+      const wasEmpty = this.hoverActiveIds.size === 0;
       this.hoverActiveIds.add(maskId);
       this.emit();
+      if (wasEmpty) {
+        this.emitFocusPeek();
+      }
     }, delayMs);
 
     this.hoverDwellTimers.set(maskId, timerId);

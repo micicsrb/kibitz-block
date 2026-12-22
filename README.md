@@ -120,14 +120,17 @@ After installing, pin KibitzBlock to your toolbar and refresh any open YouTube o
 
 ## Features
 
-- **Auto-Detection & Camera Cuts:** Finds vertical evaluation bars on the fly, fades masks out during commentator camera cuts, and restores them as soon as the board returns.
+- **Auto-Detection & Camera Cuts:** Finds vertical evaluation bars on the fly with fast confirmation, drops masks cleanly on scene cuts, and restores them automatically when the board returns (including reliable re-attachment on reloads and after deleting or hiding manual masks).
+- **Board Focus Mode:** Frames the detected chessboard with 4 surround panels (`Solid Matte` with custom dark colors, or opt-in `Frosted Dark`) to block everything around the board, working automatically even on videos with no eval bar. Includes 1-click detected board selection or drag-to-frame in `Set board`, automatic scene-cut drop, and full-frame peek with `E`.
+- **Layouts Per Channel:** Save and switch between multiple layouts per channel (up to 6 layouts and 24 masks per channel, e.g., Recap vs Studio) right from the toolbar popup, with compact `KB1:` share codes for exporting and importing setups.
+- **Drag-to-Draw Masks & Custom Colors:** Drag exact boxes over eval bars, Stockfish lines, or clocks (with an optional `Auto-crop` toggle in the selection HUD to snap dragged edges). Choose background-matched `Match`, `Solid` with 6 curated matte dark swatches or any opaque `#RRGGBB` color, or `Blur` (non-eval boxes only, so eval ratios never bleed through).
+- **On-Screen Eye Toggle:** Optional compact eye pill in the top-right corner of the video player to toggle masks on or off without opening the popup, configurable for `All`, `Custom only`, or `Auto only` masks with idle fade and edge-collision nudging.
 - **Guess the Eval:** Optional prompt (`+-`, `±`, `=`, `∓`, `-+`) before revealing the bar, graded locally from the video frame so you can practice judging positions yourself.
-- **Instant Peek & Multi-Board Support:** Hold `E` (remappable) or click a mask to peek (or enable hover-to-peek). Targets only the hovered board on dual-board broadcasts, and never fires while typing in chat, comments, or search.
-- **Click-to-Snap & Custom Masks:** Click once to snap tightly onto the highlighted area, or drag custom boxes over Stockfish lines and clocks. Pick background-matched `Match`, `Slate`, `Black`, or `Blur` (non-eval boxes only, so the eval bar's black/white split can't bleed through).
+- **Instant Peek & Multi-Board Support:** Hold `E` (remappable) or click a mask to peek (or enable hover-to-peek). Targets only the hovered board on dual-board broadcasts, lifts Board Focus cleanly during peeks, and never fires while typing in chat, comments, or search.
 - **YouTube Progress-Bar Shield:** Optionally hides the timeline scrubber, chapters, and video duration so remaining time doesn't spoil checkmates or resignations.
-- **Smart Auto & Channel Rules:** Stays idle on non-chess videos by default. Override any channel with `Default`, `Always`, or `Ignore`, or use one-click `Pause`/`Wake` for the current session only.
-- **Streamer / Coach Mode:** Hides hover outlines, peek prompts, and on-screen notifications for clean OBS capture or live coaching screen shares.
-- **Shareable Layouts:** Export and import compact text codes to share per-channel mask setups.
+- **Smart Auto, Channel Rules & Non-Destructive Pause:** Stays idle on non-chess videos by default. Override any channel with `Default`, `Always`, or `Ignore`, or use one-click `Pause`/`Resume` for the current video without losing active masks or needing a reload.
+- **Redesigned Compact Popup & Options UI:** Single-scroll toolbar popup with inline Style/Color drawer, layout switcher, Rescan button, Board Focus strip, and matching Options page.
+- **Streamer / Coach Mode:** Hides hover outlines, peek prompts, on-screen eye pill, and notifications for clean OBS capture or live coaching screen shares.
 - **Privacy-Shield Fallback:** If strict anti-fingerprinting settings (Brave Strict Shields, Firefox `privacy.resistFingerprinting`) or protected streams block video pixel access, KibitzBlock switches cleanly to manual `Slate` masks.
 
 *Auto-Detect missed a broadcast layout?* [Open an issue with a screenshot](https://github.com/micicsrb/kibitz-block/issues) so I can improve it.
@@ -154,12 +157,16 @@ npm run build          # Build dist/chrome/ and dist/firefox/
 npm run package        # Build release zips for Chrome, Firefox, and AMO source review
 ```
 
+### Architecture & Benchmark
+
+Pure geometry, schema/Share Code serialization, rim sampling, Guess-the-Eval grading, and CV detection live in `src/core/` with zero browser or DOM imports (enforced by `tests/core-purity.test.ts`). On content pages, `PlayerController` delegates layout/mask state and quota-safe preset building to `MaskLayoutState` (`src/entry/mask-layout-state.ts`) and live detection, verification, and scene-cut hysteresis to `CvRuntimeSession` (`src/entry/cv-session.ts`). Offline CV accuracy is measured via `npm run cv:bench` (see [`fixtures/README.md`](./fixtures/README.md) for fixture labeling with `npm run label-fixtures`).
+
 ### Load a Local Build
 
 - **Chrome / Edge / Brave / Vivaldi / Opera:** Open `chrome://extensions` (or your browser's extensions page), enable **Developer mode**, click **Load unpacked**, and select `dist/chrome/`.
 - **Firefox (140+):** Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and select `dist/firefox/manifest.json`.
 
-For offline CV annotation and benchmarking (`npm run label-fixtures`, `npm run cv:bench`), see [`fixtures/README.md`](./fixtures/README.md). To report bugs or contribute fixes, see [`CONTRIBUTING.md`](./CONTRIBUTING.md) or [GitHub Issues](https://github.com/micicsrb/kibitz-block/issues).
+To report bugs or contribute fixes, see [`CONTRIBUTING.md`](./CONTRIBUTING.md) or [GitHub Issues](https://github.com/micicsrb/kibitz-block/issues).
 
 ## Support
 

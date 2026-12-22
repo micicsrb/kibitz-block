@@ -907,6 +907,42 @@ describe("detectEvalBars (synthetic CV regression suite)", () => {
     expect(Math.abs(lBoard.x + lBoard.w - lDet.rect.x)).toBeLessThanOrEqual(0.003);
   });
 
+  it("returns 0 false positives on a bar-less chessboard with a symmetric 4-sided decorative dark border", () => {
+    const frame = createFrame(480, 270, [18, 19, 21]);
+    const boardX = 34;
+    const boardY = 28;
+    const boardSize = 208;
+    const borderPx = 4;
+
+    // 1 px warm outer hairline + 3 px dark wooden decorative border around all 4 sides of the board.
+    fillRect(
+      frame,
+      boardX - borderPx - 1,
+      boardY - borderPx - 1,
+      boardSize + (borderPx + 1) * 2,
+      boardSize + (borderPx + 1) * 2,
+      [96, 88, 76],
+    );
+    fillRect(
+      frame,
+      boardX - borderPx,
+      boardY - borderPx,
+      boardSize + borderPx * 2,
+      boardSize + borderPx * 2,
+      [28, 28, 30],
+    );
+    drawChessboard(frame, {
+      x: boardX,
+      y: boardY,
+      size: boardSize,
+      lightSquare: [224, 210, 184],
+      darkSquare: [148, 118, 92],
+      withPieces: true,
+    });
+
+    expect(detectEvalBars(frame)).toEqual([]);
+  });
+
   it("handles degenerate or tiny frame buffers safely", () => {
     expect(detectEvalBars({ data: new Uint8ClampedArray(16), width: 2, height: 2 })).toEqual([]);
     expect(detectEvalBars({ data: new Uint8ClampedArray(0), width: 480, height: 270 })).toEqual([]);

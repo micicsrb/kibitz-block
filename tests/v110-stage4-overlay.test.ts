@@ -19,6 +19,7 @@ import { FAST_CONFIRM_INTERVAL_MS } from "../src/entry/cv-session.js";
 import { PlayerController } from "../src/entry/player-controller.js";
 import type { ExtensionApi } from "../src/platforms/webext/api.js";
 import { SETTINGS_STORAGE_KEY } from "../src/platforms/webext/storage.js";
+import { FocusMaskLayer } from "../src/ui/overlay/focus-mask.js";
 import { GuessEvalPicker } from "../src/ui/overlay/guess-picker.js";
 import { MaskLayer } from "../src/ui/overlay/mask-layer.js";
 import { QuickTogglePill } from "../src/ui/overlay/quick-toggle.js";
@@ -133,22 +134,30 @@ describe("v1.1.0 Stage 4: Shadow DOM Overlay UX Polish & Quick Toggle Pill", () 
         /\.kb-guess-picker\s*\{[^}]*background:\s*var\(--kb-hud-bg\);[^}]*border:\s*1px solid var\(--kb-hud-border\);[^}]*box-shadow:\s*var\(--kb-hud-shadow\);/,
       );
 
-      // Board Focus seamless subsumed-mask (solid) + opaque frosted-eval guard + hover ghost preview
+      // Board Focus seamless subsumed-mask (unified Solid + Frosted), unified Frosted backdrop,
+      // Frosted underlay blocker & hover ghost preview
+      expect(css).toMatch(
+        /\.kb-focus-eval-underlay\s*\{[^}]*pointer-events:\s*none;[^}]*background:\s*#0e1117;/,
+      );
+      expect(css).toMatch(
+        /\.kb-focus-frosted-backdrop\s*\{[^}]*pointer-events:\s*none;[^}]*backdrop-filter:\s*blur\(18px\);[^}]*transform:\s*translateZ\(0\);[^}]*mask-composite:\s*exclude;[^}]*-webkit-mask-composite:\s*xor;/,
+      );
+      expect(css).not.toContain(".kb-focus-panel--frosted");
+      // .kb-focus-layer must NOT create a backdrop root via transform/will-change
+      expect(css).not.toMatch(/\.kb-focus-layer\s*\{[^}]*(transform|will-change):/);
       expect(css).toMatch(
         /\.kb-mask--focus-subsumed\s*\{[^}]*background:\s*transparent !important;[^}]*backdrop-filter:\s*none !important;[^}]*pointer-events:\s*auto;/,
       );
       expect(css).toMatch(/\.kb-mask--focus-subsumed \.kb-mask-canvas\s*\{[^}]*visibility:\s*hidden;/);
-      expect(css).toMatch(
-        /\.kb-mask--focus-frosted-eval\s*\{[^}]*background:\s*#0e1117 !important;[^}]*backdrop-filter:\s*none !important;[^}]*pointer-events:\s*auto;/,
-      );
-      expect(css).toMatch(
-        /\.kb-mask--focus-frosted-eval \.kb-mask-canvas\s*\{[^}]*visibility:\s*hidden;/,
-      );
+      expect(css).not.toContain(".kb-mask--focus-frosted-eval");
       expect(css).toMatch(
         /\.kb-hud-seg-btn\[aria-pressed="true"\]\s*\{[^}]*background:\s*#2c3547;[^}]*color:\s*#eef2f7;[^}]*border:\s*1px solid rgba\(148, 163, 184, 0\.28\);/,
       );
       expect(css).toMatch(
         /\.kb-hud-collapse:hover\s*\{[^}]*background:\s*var\(--kb-surface-hover\);/,
+      );
+      expect(css).toMatch(
+        /\.kb-hud-collapse svg\s*\{[^}]*display:\s*block;/,
       );
       expect(css).toMatch(
         /\.kb-mask-ghost\s*\{[^}]*pointer-events:\s*none;[^}]*border:\s*2px dashed rgba\(96, 165, 250, 0\.92\);[^}]*background:\s*rgba\(96, 165, 250, 0\.12\);/,
@@ -273,18 +282,20 @@ describe("v1.1.0 Stage 4: Shadow DOM Overlay UX Polish & Quick Toggle Pill", () 
       layer.setBoardFocusContext(true, null);
       for (const el of maskHost.querySelectorAll(".kb-mask")) {
         expect(el.classList.contains("kb-mask--focus-subsumed")).toBe(false);
-        expect(el.classList.contains("kb-mask--focus-frosted-eval")).toBe(false);
       }
 
       layer.dispose();
     });
 
-    it("uses transparent subsumption in solid mode and opaque #0e1117 frosted-eval guard (never transparent) in frosted mode", () => {
+    it("unifies .kb-mask--focus-subsumed across Solid and Frosted modes and renders #0e1117 .kb-focus-eval-underlay before unified .kb-focus-frosted-backdrop strictly in Frosted mode", () => {
       dom = installMockDom();
       const host = new ShadowOverlayHost();
       const onMaskClick = vi.fn();
       const layer = new MaskLayer(host.maskContainer, { onMaskClick });
+      const focusLayer = new FocusMaskLayer(host.focusContainer);
       layer.updateContentRect(contentRect);
+      focusLayer.updateContentRect(contentRect);
+      focusLayer.setBoardRect(boardRect);
 
       const evalOutside = createMask({
         id: "m_eval_out",
@@ -302,38 +313,87 @@ describe("v1.1.0 Stage 4: Shadow DOM Overlay UX Polish & Quick Toggle Pill", () 
         rect: { x: 0.35, y: 0.2, w: 0.03, h: 0.5 },
       });
       layer.setMasks([evalOutside, linesOutside, evalInside]);
+      focusLayer.setEvalUnderlayRects([evalOutside.rect, evalInside.rect]);
 
       const maskHost = host.maskContainer as unknown as FakeElement;
+      const focusRoot = (host.focusContainer as unknown as FakeElement).querySelector(
+        ".kb-focus-layer",
+      )!;
+      const frostedBackdrop = focusRoot.querySelector(".kb-focus-frosted-backdrop")!;
+      const solidPanels = focusRoot.querySelectorAll(".kb-focus-panel");
       const getEl = (id: string) =>
         maskHost.querySelectorAll(".kb-mask").find((el) => el.dataset.maskId === id)!;
 
-      // Solid Board Focus: outside eval + outside lines both use transparent subsumption
-      layer.setBoardFocusContext(true, boardRect, "solid");
+      // Solid Board Focus: outside masks use transparent subsumption, 4 panels visible, frosted backdrop hidden, ZERO underlays
+      focusLayer.setConfig({ enabled: true, style: "solid", color: "#12151c" });
+      layer.setBoardFocusContext(true, boardRect);
       expect(getEl("m_eval_out").classList.contains("kb-mask--focus-subsumed")).toBe(true);
-      expect(getEl("m_eval_out").classList.contains("kb-mask--focus-frosted-eval")).toBe(false);
       expect(getEl("m_lines_out").classList.contains("kb-mask--focus-subsumed")).toBe(true);
-      expect(getEl("m_lines_out").classList.contains("kb-mask--focus-frosted-eval")).toBe(false);
       expect(getEl("m_eval_in").classList.contains("kb-mask--focus-subsumed")).toBe(false);
-      expect(getEl("m_eval_in").classList.contains("kb-mask--focus-frosted-eval")).toBe(false);
+      expect(frostedBackdrop.style.display).toBe("none");
+      for (const panel of solidPanels) {
+        expect(panel.style.display).toBe("block");
+      }
+      expect(focusRoot.querySelectorAll(".kb-focus-eval-underlay")).toHaveLength(0);
 
-      // Frosted Board Focus: outside eval switches to opaque #0e1117 (.kb-mask--focus-frosted-eval), NEVER transparent
-      layer.setBoardFocusContext(true, boardRect, "frosted");
-      expect(getEl("m_eval_out").classList.contains("kb-mask--focus-subsumed")).toBe(false);
-      expect(getEl("m_eval_out").classList.contains("kb-mask--focus-frosted-eval")).toBe(true);
-      expect(getEl("m_lines_out").classList.contains("kb-mask--focus-subsumed")).toBe(false);
-      expect(getEl("m_lines_out").classList.contains("kb-mask--focus-frosted-eval")).toBe(false);
+      // Frosted Board Focus: outside eval mask STILL uses .kb-mask--focus-subsumed (pointer-events: auto),
+      // while .kb-focus-layer hides the 4 panels and renders an opaque #0e1117 .kb-focus-eval-underlay
+      // BEFORE the unified .kb-focus-frosted-backdrop, padded 2px away from boardRect and clamped strictly outside boardRect.
+      focusLayer.setConfig({ enabled: true, style: "frosted", color: "#12151c" });
+      expect(getEl("m_eval_out").classList.contains("kb-mask--focus-subsumed")).toBe(true);
+      expect(getEl("m_lines_out").classList.contains("kb-mask--focus-subsumed")).toBe(true);
       expect(getEl("m_eval_in").classList.contains("kb-mask--focus-subsumed")).toBe(false);
-      expect(getEl("m_eval_in").classList.contains("kb-mask--focus-frosted-eval")).toBe(false);
+      for (const panel of solidPanels) {
+        expect(panel.style.display).toBe("none");
+      }
+      expect(frostedBackdrop.style.display).toBe("block");
+      expect(frostedBackdrop.style.pointerEvents).toBe("none");
+      expect(frostedBackdrop.style.left).toBe("100px");
+      expect(frostedBackdrop.style.top).toBe("50px");
+      expect(frostedBackdrop.style.width).toBe("600px");
+      expect(frostedBackdrop.style.height).toBe("350px");
+      // boardRect { x:0.2, y:0.1, w:0.5, h:0.8 } inside 600x350 -> local cutout 120,35 size 300x280
+      expect(frostedBackdrop.style.maskPosition).toBe("0 0, 120px 35px");
+      expect(frostedBackdrop.style.maskSize).toBe("100% 100%, 300px 280px");
 
-      // Frosted eval mask still accepts click-to-peek
+      const underlays = focusRoot.querySelectorAll(".kb-focus-eval-underlay");
+      expect(underlays).toHaveLength(1); // Only outside eval mask (not evalInside)
+      const underlay = underlays[0]!;
+      expect(focusRoot.children.indexOf(underlay)).toBeGreaterThanOrEqual(0);
+      expect(focusRoot.children.indexOf(underlay)).toBeLessThan(
+        focusRoot.children.indexOf(frostedBackdrop),
+      );
+      expect(underlay.style.pointerEvents).toBe("none");
+      expect(underlay.style.display).toBe("block");
+
+      // boardRect x=0.2 on contentRect { x:100, width:600 } -> bx = 220px
+      // evalOutside x=0.1809, w=0.02 -> mx1 = 208.54, mx2 = 220.54 (0.54px flush seam overlap)
+      // Underlay pads left/top/bottom by 2px and strictly clamps right <= bx (220px)
+      const uLeft = parsePx(underlay.style.left);
+      const uTop = parsePx(underlay.style.top);
+      const uRight = uLeft + parsePx(underlay.style.width);
+      const uBottom = uTop + parsePx(underlay.style.height);
+      expect(uLeft).toBeCloseTo(100 + 0.1809 * 600 - 2, 2);
+      expect(uRight).toBeLessThanOrEqual(220.001);
+      expect(uRight).toBeCloseTo(220, 2);
+      expect(uTop).toBeCloseTo(50 + 0.1 * 350 - 2, 2);
+      expect(uBottom).toBeCloseTo(50 + 0.9 * 350 + 2, 2);
+
+      // Subsumed outside eval mask still accepts click-to-peek interaction
       getEl("m_eval_out").dispatch("click");
       expect(onMaskClick).toHaveBeenCalledTimes(1);
       expect(onMaskClick.mock.calls[0]![0].id).toBe("m_eval_out");
 
-      // Turning Board Focus off clears frosted-eval class cleanly
-      layer.setBoardFocusContext(false, boardRect, "frosted");
-      expect(getEl("m_eval_out").classList.contains("kb-mask--focus-frosted-eval")).toBe(false);
+      // Switching back to solid removes underlay and hides frosted backdrop cleanly
+      focusLayer.setConfig({ enabled: true, style: "solid", color: "#12151c" });
+      expect(focusRoot.querySelectorAll(".kb-focus-eval-underlay")).toHaveLength(0);
+      expect(frostedBackdrop.style.display).toBe("none");
 
+      // Turning Board Focus off clears subsumed class cleanly
+      layer.setBoardFocusContext(false, boardRect);
+      expect(getEl("m_eval_out").classList.contains("kb-mask--focus-subsumed")).toBe(false);
+
+      focusLayer.dispose();
       layer.dispose();
     });
 
@@ -439,6 +499,27 @@ describe("v1.1.0 Stage 4: Shadow DOM Overlay UX Polish & Quick Toggle Pill", () 
       // Drag grip sits inline at the far left (first child of .kb-hud)
       expect(hud.children[0]!.classList.contains("kb-hud-grip")).toBe(true);
       expect(hud.children[0]!.textContent).toBe("⋮⋮");
+
+      // Collapse/expand button uses crisp 12x12 inline SVG horizontal chevrons
+      const collapseBtn = selectionHost.querySelector(".kb-hud-collapse")!;
+      const collapseSvg = collapseBtn.querySelector("svg")!;
+      expect(collapseSvg).not.toBeNull();
+      expect(collapseSvg.getAttribute("width")).toBe("12");
+      expect(collapseSvg.getAttribute("height")).toBe("12");
+      expect(collapseSvg.getAttribute("data-icon")).toBe("chevron-left");
+      expect(collapseBtn.title).toBe("Collapse toolbar");
+
+      collapseBtn.dispatch("click");
+      const expandSvg = collapseBtn.querySelector("svg")!;
+      expect(expandSvg).not.toBeNull();
+      expect(expandSvg.getAttribute("width")).toBe("12");
+      expect(expandSvg.getAttribute("height")).toBe("12");
+      expect(expandSvg.getAttribute("data-icon")).toBe("chevron-right");
+      expect(collapseBtn.title).toBe("Expand toolbar");
+
+      collapseBtn.dispatch("click");
+      expect(collapseBtn.querySelector("svg")!.getAttribute("data-icon")).toBe("chevron-left");
+      expect(collapseBtn.title).toBe("Collapse toolbar");
 
       const groups = selectionHost.querySelectorAll(".kb-hud-group");
       const roleGroup = groups.find((g) => g.getAttribute("aria-label") === "Mask role")!;
@@ -995,29 +1076,35 @@ describe("v1.1.0 Stage 4: Shadow DOM Overlay UX Polish & Quick Toggle Pill", () 
       const autoId = controller.getRenderedMasks().find((m) => m.id.startsWith("auto:"))!.id;
       const manualId = controller.getRenderedMasks().find((m) => !m.id.startsWith("auto:"))!.id;
 
-      // Board Focus active (solid default) -> both outside masks are transparently subsumed!
+      // Board Focus active (solid default) -> both outside masks are transparently subsumed, 0 underlays!
       expect(focusLayer.classList.contains("kb-focus-layer--visible")).toBe(true);
       expect(findMaskEl(autoId).classList.contains("kb-mask--focus-subsumed")).toBe(true);
-      expect(findMaskEl(autoId).classList.contains("kb-mask--focus-frosted-eval")).toBe(false);
       expect(findMaskEl(manualId).classList.contains("kb-mask--focus-subsumed")).toBe(true);
+      expect(focusLayer.querySelectorAll(".kb-focus-eval-underlay")).toHaveLength(0);
 
-      // Switching Board Focus to frosted applies opaque #0e1117 frosted-eval guard to outside eval mask
+      // Switching Board Focus to frosted renders opaque #0e1117 underlay inside .kb-focus-layer
+      // BEFORE unified .kb-focus-frosted-backdrop while keeping both outside masks transparently subsumed
       await controller.handlePopupMessage({
         type: "KB_UPDATE_SETTINGS",
         patch: { boardFocusStyle: "frosted" },
       });
-      expect(findMaskEl(autoId).classList.contains("kb-mask--focus-subsumed")).toBe(false);
-      expect(findMaskEl(autoId).classList.contains("kb-mask--focus-frosted-eval")).toBe(true);
-      expect(findMaskEl(manualId).classList.contains("kb-mask--focus-subsumed")).toBe(false);
-      expect(findMaskEl(manualId).classList.contains("kb-mask--focus-frosted-eval")).toBe(false);
+      expect(findMaskEl(autoId).classList.contains("kb-mask--focus-subsumed")).toBe(true);
+      expect(findMaskEl(manualId).classList.contains("kb-mask--focus-subsumed")).toBe(true);
+      const frostedBackdrop = focusLayer.querySelector(".kb-focus-frosted-backdrop")!;
+      expect(frostedBackdrop.style.display).toBe("block");
+      const frostedUnderlays = focusLayer.querySelectorAll(".kb-focus-eval-underlay");
+      expect(frostedUnderlays).toHaveLength(1);
+      expect(focusLayer.children.indexOf(frostedUnderlays[0]!)).toBeLessThan(
+        focusLayer.children.indexOf(frostedBackdrop),
+      );
 
-      // Switch back to solid for remaining assertions
+      // Switch back to solid removes the frosted underlay cleanly
       await controller.handlePopupMessage({
         type: "KB_UPDATE_SETTINGS",
         patch: { boardFocusStyle: "solid" },
       });
       expect(findMaskEl(autoId).classList.contains("kb-mask--focus-subsumed")).toBe(true);
-      expect(findMaskEl(autoId).classList.contains("kb-mask--focus-frosted-eval")).toBe(false);
+      expect(focusLayer.querySelectorAll(".kb-focus-eval-underlay")).toHaveLength(0);
 
       // Pill is visible and Protected
       expect(pillBtn.style.display).toBe("inline-flex");
@@ -1136,6 +1223,132 @@ describe("v1.1.0 Stage 4: Shadow DOM Overlay UX Polish & Quick Toggle Pill", () 
       // Clear highlight -> hides ghost
       await controller.handlePopupMessage({ type: "KB_HIGHLIGHT_MASK", maskId: null });
       expect(shadow.querySelector(".kb-mask-ghost")!.style.display).toBe("none");
+
+      controller.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("resets quickToggleRevealed on 0 targets, Selection/Board Pick, Clear, and layout CRUD, and suppresses Guess-the-Eval while already revealed by Eye Pill", async () => {
+      vi.useFakeTimers();
+      const chessFrame = createChessSceneFrame();
+      const { controller, container } = await setupPhase3Controller({
+        getFrame: () => chessFrame,
+        settings: {
+          quickToggleEnabled: true,
+          quickToggleScope: "all",
+          guessEvalEnabled: true,
+          boardFocusEnabled: true,
+          autoDetectEnabled: true,
+        },
+      });
+
+      // Lock auto:t1 and Board Focus
+      vi.advanceTimersByTime(FAST_CONFIRM_INTERVAL_MS);
+
+      const shadow = findShadowOverlayRoot(container)!;
+      const pillBtn = shadow.querySelector(".kb-eye-pill")!;
+      const autoMask = controller.getRenderedMasks().find((m) => m.id.startsWith("auto:"))!;
+      expect(autoMask).toBeDefined();
+
+      // 1) Reveal via Eye Pill -> Guess-the-Eval MUST NOT open via hotkey OR mask click!
+      pillBtn.dispatch("click");
+      expect(controller.isQuickToggleRevealed()).toBe(true);
+      expect(controller.resolveCurrentHotkeyAction()).toEqual({ kind: "none" });
+      controller.triggerMaskClick(autoMask, { x: 40, y: 30, width: 12, height: 200 });
+      expect(controller.isGuessPickerOpen()).toBe(false);
+
+      // Hide again -> Guess-the-Eval works normally!
+      pillBtn.dispatch("click");
+      expect(controller.isQuickToggleRevealed()).toBe(false);
+      expect(controller.resolveCurrentHotkeyAction()).toEqual({
+        kind: "guess",
+        maskId: autoMask.id,
+      });
+
+      // 2) Starting Selection Mode resets quickToggleRevealed cleanly (even if cancelled).
+      pillBtn.dispatch("click");
+      expect(controller.isQuickToggleRevealed()).toBe(true);
+      await controller.handlePopupMessage({ type: "KB_START_SELECTION" });
+      expect(controller.isQuickToggleRevealed()).toBe(false);
+      await controller.handlePopupMessage({ type: "KB_CANCEL_SELECTION" });
+      expect(controller.isQuickToggleRevealed()).toBe(false);
+
+      // 3) Starting Board Pick resets quickToggleRevealed cleanly.
+      pillBtn.dispatch("click");
+      expect(controller.isQuickToggleRevealed()).toBe(true);
+      await controller.handlePopupMessage({ type: "KB_START_BOARD_PICK", scope: "channel" });
+      expect(controller.isQuickToggleRevealed()).toBe(false);
+      await controller.handlePopupMessage({ type: "KB_CANCEL_SELECTION" });
+
+      // 4) Add a manual channel mask (m1) and test Layout Create / Switch / Delete reset.
+      await controller.handleSelectionCommit({
+        rect: { x: 0.72, y: 0.14, w: 0.2, h: 0.25 },
+        scope: "channel",
+        role: "lines",
+        style: "solid",
+        solidVariant: "slate",
+      });
+      // Also verify compact mask IDs m1..m8
+      expect(controller.getMaskState().getActiveVariant()?.masks[0]?.id).toBe("m1");
+
+      pillBtn.dispatch("click");
+      expect(controller.isQuickToggleRevealed()).toBe(true);
+      await controller.handlePopupMessage({ type: "KB_CREATE_LAYOUT", name: "Studio" });
+      expect(controller.isQuickToggleRevealed()).toBe(false);
+
+      pillBtn.dispatch("click");
+      expect(controller.isQuickToggleRevealed()).toBe(true);
+      await controller.handlePopupMessage({ type: "KB_SWITCH_LAYOUT", variantId: "v1" });
+      expect(controller.isQuickToggleRevealed()).toBe(false);
+
+      pillBtn.dispatch("click");
+      expect(controller.isQuickToggleRevealed()).toBe(true);
+      await controller.handlePopupMessage({ type: "KB_DELETE_LAYOUT", variantId: "v2" });
+      expect(controller.isQuickToggleRevealed()).toBe(false);
+
+      // 5) Clear resets quickToggleRevealed cleanly.
+      pillBtn.dispatch("click");
+      expect(controller.isQuickToggleRevealed()).toBe(true);
+      await controller.handlePopupMessage({ type: "KB_CLEAR_CHANNEL_MASKS" });
+      expect(controller.isQuickToggleRevealed()).toBe(false);
+
+      // 6) 0-target reset: scope "custom" + reveal -> delete last custom mask -> resets quickToggleRevealed
+      //    so adding a new custom mask starts PROTECTED (not leaked!).
+      await controller.handlePopupMessage({
+        type: "KB_UPDATE_SETTINGS",
+        patch: { quickToggleScope: "custom" },
+      });
+      await controller.handleSelectionCommit({
+        rect: { x: 0.72, y: 0.14, w: 0.2, h: 0.25 },
+        scope: "video",
+        role: "lines",
+        style: "solid",
+        solidVariant: "slate",
+      });
+      const customMaskId = controller.getRenderedMasks().find((m) => !m.id.startsWith("auto:"))!.id;
+      pillBtn.dispatch("click");
+      expect(controller.isQuickToggleRevealed()).toBe(true);
+
+      await controller.handlePopupMessage({
+        type: "KB_DELETE_MASK",
+        maskId: customMaskId,
+        scope: "session",
+      });
+      expect(controller.isQuickToggleRevealed()).toBe(false);
+
+      await controller.handleSelectionCommit({
+        rect: { x: 0.72, y: 0.14, w: 0.2, h: 0.25 },
+        scope: "video",
+        role: "lines",
+        style: "solid",
+        solidVariant: "slate",
+      });
+      const nextCustomId = controller.getRenderedMasks().find((m) => !m.id.startsWith("auto:"))!.id;
+      const nextCustomEl = shadow
+        .querySelectorAll(".kb-mask")
+        .find((el) => el.dataset.maskId === nextCustomId)!;
+      expect(controller.isQuickToggleRevealed()).toBe(false);
+      expect(nextCustomEl.classList.contains("kb-mask--peeking")).toBe(false);
 
       controller.dispose();
       expect(vi.getTimerCount()).toBe(0);

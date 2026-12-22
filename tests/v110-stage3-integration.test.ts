@@ -408,8 +408,14 @@ describe("v1.1.0 Stage 3: PlayerController End-to-End Integration", () => {
       boardFocusEnabled: true,
       boardFocusStyle: "frosted",
     });
+    const frostedBackdrop = shadow.querySelector(".kb-focus-frosted-backdrop")!;
+    expect(frostedBackdrop).not.toBeNull();
+    expect(frostedBackdrop.style.display).toBe("block");
+    expect(frostedBackdrop.style.pointerEvents).toBe("none");
+    expect(frostedBackdrop.style.maskPosition).toMatch(/^0 0, \d+px \d+px$/);
+    expect(frostedBackdrop.style.maskSize).toMatch(/^100% 100%, \d+px \d+px$/);
     for (const panel of panels) {
-      expect(panel.classList.contains("kb-focus-panel--frosted")).toBe(true);
+      expect(panel.style.display).toBe("none");
       expect(panel.style.backgroundColor).toBe("");
     }
 

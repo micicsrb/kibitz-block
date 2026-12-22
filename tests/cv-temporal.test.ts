@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { computeRectIou, type EvalBarDetection } from "../src/core/cv/eval-detector.js";
 import {
   selectPrimaryBoardRect,
+  TemporalBoardTracker,
   TemporalEvalTracker,
   type TrackedEvalBar,
 } from "../src/core/cv/temporal.js";
@@ -288,6 +289,76 @@ describe("TemporalEvalTracker", () => {
 
     tracker.reset();
     expect(tracker.getSnapshot().activeBars).toEqual([]);
+  });
+
+  it("enforces strict 0-1 eval bar per board across ticks even when opposite-side bars share boardRect", () => {
+    const tracker = new TemporalEvalTracker({ lockTicks: 2, hideAfterMissedTicks: 2 });
+    const sharedBoard: NormalizedRect = { x: 0.07, y: 0.10, w: 0.44, h: 0.78 };
+    const rightSideBar = makeDet(0.506, 0.10, 0.01, 0.78, "left", "uniform", 0.95, sharedBoard);
+    const leftSideBar = makeDet(0.060, 0.10, 0.01, 0.78, "right", "uniform", 0.94, sharedBoard);
+
+    // Same-tick opposite-side bars on the same board keep only the higher-scoring one.
+    tracker.update([rightSideBar, leftSideBar]);
+    const locked = tracker.update([rightSideBar, leftSideBar]);
+    expect(locked.activeBars).toHaveLength(1);
+    expect(locked.activeBars[0]!.boardSide).toBe("left");
+
+    // Subsequent tick where left-side candidate also appears must NOT spawn a 2nd track on the same board.
+    const next = tracker.update([rightSideBar, leftSideBar]);
+    expect(next.activeBars).toHaveLength(1);
+    expect(next.candidateCount).toBe(0);
+  });
+
+  it("fast re-locks in 1 tick on return to the same board layout (IoU >= 0.85) while keeping 2-tick lock for unseen layouts", () => {
+    const boardTracker = new TemporalBoardTracker({
+      lockTicks: 2,
+      hideAfterMissedTicks: 1,
+      relockTicks: 1,
+      rememberHiddenTicks: 2,
+    });
+    const layoutA = {
+      rect: { x: 0.10, y: 0.10, w: 0.45, h: 0.80 },
+      score: 0.94,
+      parityAccuracy: 0.98,
+      squareColorSeparation: 80,
+    };
+    const layoutASlightlyShifted = {
+      ...layoutA,
+      rect: { x: 0.102, y: 0.102, w: 0.45, h: 0.80 },
+    };
+    const brandNewLayoutB = {
+      rect: { x: 0.48, y: 0.14, w: 0.42, h: 0.74 },
+      score: 0.94,
+      parityAccuracy: 0.98,
+      squareColorSeparation: 80,
+    };
+
+    // Initial unseen layoutA requires 2 ticks to lock.
+    expect(boardTracker.update([layoutA]).activeBoards).toHaveLength(0);
+    expect(boardTracker.update([layoutA]).activeBoards).toHaveLength(1);
+
+    // Long camera cut exceeding rememberHiddenTicks expires the hidden track.
+    boardTracker.update([], { immediateHide: true });
+    boardTracker.update([]);
+    const expired = boardTracker.update([]);
+    expect(expired.phase).toBe("searching");
+    expect(expired.hiddenCount).toBe(0);
+
+    // Brand-new unseen layoutB (IoU < 0.85) STILL requires 2 ticks so B-roll never flashes.
+    const newB1 = boardTracker.update([brandNewLayoutB]);
+    expect(newB1.phase).toBe("candidate");
+    expect(newB1.activeBoards).toHaveLength(0);
+
+    // Clear candidate via miss, then return to previously locked layoutA -> 1-tick fast re-lock!
+    boardTracker.update([]);
+    const relockA = boardTracker.update([layoutASlightlyShifted]);
+    expect(relockA.phase).toBe("locked");
+    expect(relockA.activeBoards).toHaveLength(1);
+
+    // Reset (e.g. new video) forgets remembered layouts so layoutA requires 2 ticks again.
+    boardTracker.reset();
+    expect(boardTracker.update([layoutA]).activeBoards).toHaveLength(0);
+    expect(boardTracker.update([layoutA]).activeBoards).toHaveLength(1);
   });
 });
 

@@ -73,36 +73,19 @@
             <span id="kb-platform-tag" class="kb-platform-tag" hidden>YouTube</span>
             <span id="kb-channel-name" class="kb-channel-name">Detecting player...</span>
             <span id="kb-mode-tag" class="kb-mode-tag" hidden>Smart Auto</span>
-            <button
-              id="kb-rule-toggle"
-              type="button"
-              class="kb-rule-chip"
-              aria-expanded="false"
-              aria-controls="kb-channel-rule-row"
-              aria-label="Channel rule: Default"
+            <label id="kb-rule-label" for="kb-channel-rule" class="kb-rule-label" hidden>Rule</label>
+            <select
+              id="kb-channel-rule"
+              class="kb-rule-select"
+              aria-label="Channel rule"
               hidden
             >
-              Rule: Default ▾
-            </button>
+              <option value="default">Default</option>
+              <option value="allow">Always</option>
+              <option value="block">Ignore</option>
+            </select>
           </div>
           <div id="kb-context-subline" class="kb-context-subline" hidden></div>
-        </div>
-        <div id="kb-channel-rule-row" class="kb-rule-row" hidden>
-          <span class="kb-rule-label">Rule</span>
-          <div class="kb-seg-track" role="radiogroup" aria-label="Channel activation rule">
-            <label class="kb-seg-option" for="kb-rule-default">
-              <input id="kb-rule-default" type="radio" name="channel-rule" value="auto" checked />
-              <span>Default</span>
-            </label>
-            <label class="kb-seg-option" for="kb-rule-allow">
-              <input id="kb-rule-allow" type="radio" name="channel-rule" value="allow" />
-              <span>Always</span>
-            </label>
-            <label class="kb-seg-option" for="kb-rule-block">
-              <input id="kb-rule-block" type="radio" name="channel-rule" value="block" />
-              <span>Ignore</span>
-            </label>
-          </div>
         </div>
       </section>
 
@@ -361,7 +344,7 @@
             id="kb-autodetect-row"
             for="kb-toggle-autodetect"
             class="kb-toggle-cell"
-            title="Automatically detect vertical eval bars locally"
+            title="Auto-detect vertical eval bars locally"
           >
             <span>Auto-Detect</span>
             <input
@@ -376,7 +359,7 @@
             id="kb-guess-row"
             for="kb-toggle-guess"
             class="kb-toggle-cell"
-            title="Show 5-step Guess-the-Eval picker before revealing eval bars"
+            title="Guess eval before revealing bar"
           >
             <span>Guess the Eval</span>
             <input
@@ -390,7 +373,7 @@
           <label
             for="kb-toggle-streamer"
             class="kb-toggle-cell"
-            title="Hide hover outlines, peek cursors, and overlay UI for OBS or coaching"
+            title="Hide outlines and overlay UI for OBS"
           >
             <span>Streamer Mode</span>
             <input
@@ -405,7 +388,7 @@
             id="kb-progress-row"
             for="kb-toggle-progress"
             class="kb-toggle-cell"
-            title="Hide YouTube scrubber progress bar, chapters, and video duration"
+            title="Hide YouTube progress bar and duration"
             hidden
           >
             <span>Hide Progress</span>

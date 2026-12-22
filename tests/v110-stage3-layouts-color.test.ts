@@ -11,6 +11,7 @@ import {
   DEFAULT_BOARD_FOCUS_COLOR,
   DEFAULT_USER_SETTINGS,
   MAX_MASKS_PER_USER_LAYOUT,
+  MAX_TOTAL_MASKS_PER_CHANNEL,
   MAX_USER_LAYOUTS_PER_CHANNEL,
   normalizeChannelPreset,
   normalizeMaskDefinition,
@@ -168,13 +169,19 @@ describe("v1.1.0 Stage 3: Per-Channel Layouts, Custom Color & Quota Safety", () 
       expect(addInOther.ok).toBe(true);
     });
 
-    it("keeps a worst-case 6 layouts x 8 masks channel preset under 8,192 bytes and persists cleanly in storage.sync", async () => {
+    it("keeps a real worst-case multibyte UTF-8 channel preset (6 layouts, 24 total masks, customColor, manualBoardRect, verificationMode) strictly under 8,192 bytes and rejects oversized presets & KB1 codes", async () => {
       installMockStorage();
+      const cjkLayoutBase = "棋".repeat(60); // 180 UTF-8 bytes per layout name
+      const masksPerLayout = Math.floor(MAX_TOTAL_MASKS_PER_CHANNEL / MAX_USER_LAYOUTS_PER_CHANNEL); // 4 x 6 = 24 total masks
+
       const variants = Array.from({ length: MAX_USER_LAYOUTS_PER_CHANNEL }, (_, vIdx) => ({
         id: `v${vIdx + 1}`,
-        name: `Layout ${vIdx + 1}`,
-        manualBoardRect: { x: 0.1425, y: 0.0625, w: 0.525, h: 0.875 },
-        masks: Array.from({ length: MAX_MASKS_PER_USER_LAYOUT }, (_, mIdx) => ({
+        name: `${cjkLayoutBase}${vIdx + 1}`,
+        verificationMode: "verified" as const,
+        boardSide: "right" as const,
+        aspectRatio: 1.7778,
+        manualBoardRect: { x: 0.1425, y: 0.0625, w: 0.5255, h: 0.8755 },
+        masks: Array.from({ length: masksPerLayout }, (_, mIdx) => ({
           id: `m${mIdx + 1}`,
           rect: {
             x: Number((0.02 + mIdx * 0.09).toFixed(4)),
@@ -186,20 +193,23 @@ describe("v1.1.0 Stage 3: Per-Channel Layouts, Custom Color & Quota Safety", () 
           style: "solid" as const,
           solidVariant: "slate" as const,
           customColor: "#1a2b3c",
+          verificationMode: "verified" as const,
+          boardSide: "right" as const,
+          hidden: true,
         })),
       }));
 
       const worstCasePreset: ChannelPreset = {
         schemaVersion: SCHEMA_VERSION,
         platform: "youtube",
-        channelId: "@gothamchess",
-        displayName: "GothamChess",
+        channelId: "/channel/UC0123456789abcdefghijkl",
+        displayName: "将".repeat(80), // 240 UTF-8 bytes
         activeVariantId: "v6",
         variants,
         updatedAt: 1_770_000_000_000,
       };
 
-      const key = createChannelPresetKey("youtube", "@gothamchess");
+      const key = createChannelPresetKey("youtube", worstCasePreset.channelId);
       const jsonBytes = Buffer.byteLength(JSON.stringify(worstCasePreset), "utf8");
       const itemBytes = estimateSyncItemBytes(key, worstCasePreset);
 
@@ -208,16 +218,43 @@ describe("v1.1.0 Stage 3: Per-Channel Layouts, Custom Color & Quota Safety", () 
 
       const saved = await saveChannelPreset(worstCasePreset);
       expect(saved).not.toBeNull();
-      const loaded = await loadChannelPreset("youtube", "@gothamchess");
-      expect(loaded?.variants).toHaveLength(6);
-      expect(loaded?.variants[5]?.masks).toHaveLength(8);
+      const loaded = await loadChannelPreset("youtube", worstCasePreset.channelId);
+      expect(loaded?.variants).toHaveLength(MAX_USER_LAYOUTS_PER_CHANNEL);
+      expect(loaded?.variants[5]?.masks).toHaveLength(masksPerLayout);
       expect(loaded?.activeVariantId).toBe("v6");
       expect(loaded?.variants[0]?.manualBoardRect).toEqual({
         x: 0.1425,
         y: 0.0625,
-        w: 0.525,
-        h: 0.875,
+        w: 0.5255,
+        h: 0.8755,
       });
+
+      // Channel-wide total mask cap (24) rejects a 25th mask cleanly in MaskLayoutState.
+      const capState = new MaskLayoutState();
+      capState.setChannelPreset(loaded);
+      const overflowAdd = capState.buildPresetWithAddedMask(
+        "youtube",
+        { channelId: worstCasePreset.channelId, displayName: worstCasePreset.displayName },
+        makeMask("m5", 0.5),
+      );
+      expect(overflowAdd.ok).toBe(false);
+      if (!overflowAdd.ok) {
+        expect(overflowAdd.error).toMatch(new RegExp(String(MAX_TOTAL_MASKS_PER_CHANNEL)));
+      }
+
+      // Default-valued fields are omitted on non-eval masks and non-solid masks.
+      const leanNonEval = normalizeMaskDefinition({
+        id: "m1",
+        rect: { x: 0.7, y: 0.1, w: 0.2, h: 0.2 },
+        role: "lines",
+        style: "blur",
+        solidVariant: "slate",
+        verificationMode: "static",
+        hidden: false,
+      })!;
+      expect(leanNonEval.solidVariant).toBeUndefined();
+      expect(leanNonEval.verificationMode).toBeUndefined();
+      expect(leanNonEval.hidden).toBeUndefined();
 
       // Empty-variant presets and new Board Focus UserSettings also round-trip cleanly in storage.sync.
       const emptyPreset: ChannelPreset = {
@@ -246,24 +283,24 @@ describe("v1.1.0 Stage 3: Per-Channel Layouts, Custom Color & Quota Safety", () 
       expect(loadedSettings.boardFocusStyle).toBe("frosted");
       expect(loadedSettings.boardFocusColor).toBe("#334455");
 
-      // Artificially oversized preset (> 8,192 bytes) is rejected proactively by saveChannelPreset.
+      // Artificially oversized preset (>= 8,192 bytes, e.g. with 24-char CJK labels on all 24 masks)
+      // is rejected proactively by saveChannelPreset AND encodeShareCode / decodeShareCode.
       const oversizedVariants = variants.map((v) => ({
         ...v,
         masks: v.masks.map((m) => ({
           ...m,
-          label: "L".repeat(48),
-          verificationMode: "verified" as const,
-          boardSide: "right" as const,
+          label: "駒".repeat(24), // 72 UTF-8 bytes per label -> +1,728 bytes
         })),
       }));
       const oversizedPreset: ChannelPreset = {
         ...worstCasePreset,
         variants: oversizedVariants,
       };
-      expect(estimateSyncItemBytes(key, oversizedPreset)).toBeGreaterThan(
+      expect(estimateSyncItemBytes(key, oversizedPreset)).toBeGreaterThanOrEqual(
         SYNC_QUOTA_BYTES_PER_ITEM,
       );
       expect(await saveChannelPreset(oversizedPreset)).toBeNull();
+      expect(() => encodeShareCode(channelPresetToSharePayload(oversizedPreset))).toThrow(/8 KB/i);
     });
   });
 

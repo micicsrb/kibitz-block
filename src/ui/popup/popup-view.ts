@@ -28,6 +28,7 @@ import {
 import { loadSettings, saveSettings } from "../../platforms/webext/storage.js";
 import {
   bindExternalLink,
+  bindSelectPointerBlur,
   bindTwoClickConfirm,
   copyTextToClipboard,
   type TwoClickConfirmController,
@@ -66,12 +67,6 @@ function formatActivationModeLabel(mode: ActivationMode): string {
   if (mode === "always_on") return "Always On";
   if (mode === "manual_only") return "Manual";
   return "Smart Auto";
-}
-
-function formatChannelRuleLabel(rule: ChannelRule | null): string {
-  if (rule === "allow") return "Always";
-  if (rule === "block") return "Ignore";
-  return "Default";
 }
 
 function openExtensionOptions(): void {
@@ -121,11 +116,11 @@ export async function initPopupView(): Promise<void> {
   const channelNameEl =
     document.getElementById("kb-channel-name") ?? document.getElementById("kb-channel");
   const modeTagEl = document.getElementById("kb-mode-tag");
-  const ruleToggleBtn = document.getElementById("kb-rule-toggle") as HTMLButtonElement | null;
+  const ruleLabelEl = document.getElementById("kb-rule-label");
+  const channelRuleSelect = document.getElementById("kb-channel-rule") as HTMLSelectElement | null;
   const contextSublineEl =
     document.getElementById("kb-context-subline") ?? document.getElementById("kb-summary");
   const toggleActiveBtn = document.getElementById("kb-toggle-active") as HTMLButtonElement | null;
-  const channelRuleRow = document.getElementById("kb-channel-rule-row");
   const statusBannerEl =
     document.getElementById("kb-status-banner") ?? document.getElementById("kb-canvas-warning");
   const statusBannerTextEl = document.getElementById("kb-status-banner-text");
@@ -179,10 +174,6 @@ export async function initPopupView(): Promise<void> {
   const githubLink = document.getElementById("kb-link-github") as HTMLAnchorElement | null;
   const kofiLink = document.getElementById("kb-link-kofi") as HTMLAnchorElement | null;
 
-  const channelRuleRadios = Array.from(
-    document.querySelectorAll<HTMLInputElement>('input[name="channel-rule"]'),
-  );
-
   if (
     !statusDotEl ||
     !unsupportedCard ||
@@ -192,7 +183,7 @@ export async function initPopupView(): Promise<void> {
     !platformTagEl ||
     !channelNameEl ||
     !toggleActiveBtn ||
-    !channelRuleRow ||
+    !channelRuleSelect ||
     !masksSection ||
     !maskListEl ||
     !addMaskBtn ||
@@ -214,6 +205,10 @@ export async function initPopupView(): Promise<void> {
 
   openOptionsHeaderBtn?.addEventListener("click", openExtensionOptions);
   unsupportedOptionsBtn?.addEventListener("click", openExtensionOptions);
+  bindSelectPointerBlur(channelRuleSelect);
+  if (layoutSelectEl) {
+    bindSelectPointerBlur(layoutSelectEl);
+  }
 
   let currentStatus: PageStatus | null = null;
   let currentSettings: UserSettings = await loadSettings();
@@ -225,7 +220,6 @@ export async function initPopupView(): Promise<void> {
   let preMutationAutoMaskCount = 0;
   let mutationPollBaseline: { maskSignature: string; autoMaskCount: number } | null = null;
   let lastHighlightedMaskId: string | null = null;
-  let ruleDisclosureOpen = false;
   let layoutFormMode: LayoutFormMode = null;
   let layoutFormTargetVariantId: string | null = null;
 
@@ -598,8 +592,8 @@ export async function initPopupView(): Promise<void> {
     const autoTooltip = degradedReason
       ? degradedReason
       : settings.activationMode === "manual_only" && channelRule !== "allow"
-        ? "Auto-Detect disabled in Manual Only mode (change mode in Options or set channel Rule to Always)"
-        : "Automatically detect vertical eval bars locally";
+        ? "Disabled in Manual Only mode"
+        : "Auto-detect vertical eval bars locally";
     if (autoDetectRow) {
       autoDetectRow.title = autoTooltip;
       autoDetectRow.classList.toggle("kb-toggle-cell--disabled", autoDetectBlocked);
@@ -612,8 +606,8 @@ export async function initPopupView(): Promise<void> {
     const guessTooltip = degradedReason
       ? degradedReason
       : settings.streamerMode
-        ? "Guess the Eval is paused while Streamer Mode is active"
-        : "Show 5-step Guess-the-Eval picker before revealing eval bars";
+        ? "Paused while Streamer Mode is on"
+        : "Guess eval before revealing bar";
     if (guessRow) {
       guessRow.title = guessTooltip;
       guessRow.classList.toggle("kb-toggle-cell--disabled", guessBlocked);
@@ -667,10 +661,10 @@ export async function initPopupView(): Promise<void> {
       boardPickBtn.hidden = !status.boardFocusEnabled;
       boardPickBtn.disabled = disabled;
       boardPickBtn.title = isPaused
-        ? "Resume KibitzBlock to set board area"
+        ? "Resume to set board area"
         : isDormant
-          ? "Activate KibitzBlock to set board area"
-          : "Drag to set custom board area";
+          ? "Activate to set board area"
+          : "Click a board or drag";
     }
 
     if (boardClearBtn) {
@@ -735,11 +729,11 @@ export async function initPopupView(): Promise<void> {
       const atCap = status.layouts.length >= MAX_USER_LAYOUTS_PER_CHANNEL;
       layoutNewBtn.disabled = !hasChannelContext || layoutDisabled || atCap;
       layoutNewBtn.title = atCap
-        ? `Maximum of ${MAX_USER_LAYOUTS_PER_CHANNEL} layouts per channel reached`
+        ? `Limit of ${MAX_USER_LAYOUTS_PER_CHANNEL} layouts reached`
         : isPaused
-          ? "Resume KibitzBlock to create a layout"
+          ? "Resume to create a layout"
           : isDormant
-            ? "Activate KibitzBlock to create a layout"
+            ? "Activate to create a layout"
             : "New layout";
     }
 
@@ -749,9 +743,9 @@ export async function initPopupView(): Promise<void> {
       layoutEditBtn.disabled = !hasChannelContext || !hasLayouts || layoutDisabled;
       layoutEditBtn.setAttribute("aria-label", "Rename or delete layout");
       layoutEditBtn.title = isPaused
-        ? "Resume KibitzBlock to edit layout"
+        ? "Resume to edit layout"
         : isDormant
-          ? "Activate KibitzBlock to edit layout"
+          ? "Activate to edit layout"
           : "Rename or delete layout";
     }
 
@@ -779,9 +773,9 @@ export async function initPopupView(): Promise<void> {
         autoModeBlocked;
       rescanBtn.disabled = rescanDisabled;
       rescanBtn.title = isPaused
-        ? "Resume KibitzBlock to rescan"
+        ? "Resume to rescan"
         : isDormant
-          ? "Activate KibitzBlock to rescan"
+          ? "Activate to rescan"
           : canvasDegraded
             ? "Pixel readback unavailable"
             : !status.settings.autoDetectEnabled || autoModeBlocked
@@ -820,7 +814,7 @@ export async function initPopupView(): Promise<void> {
     const hasManualMasks = manualMaskCount > 0;
     if (isPaused) {
       clearMasksBtn.disabled = true;
-      clearMasksBtn.title = "Resume KibitzBlock to clear masks";
+      clearMasksBtn.title = "Resume to clear masks";
       clearMasksBtn.setAttribute("aria-label", "Clear manual masks (disabled while paused)");
     } else {
       clearMasksBtn.disabled = !hasManualMasks;
@@ -840,47 +834,25 @@ export async function initPopupView(): Promise<void> {
       status.state !== "excluded_shorts" &&
       status.state !== "no_video";
 
-    if (ruleToggleBtn) {
-      ruleToggleBtn.hidden = !canSetRule;
-      if (!canSetRule || !status) {
-        ruleDisclosureOpen = false;
-        channelRuleRow.hidden = true;
-        ruleToggleBtn.setAttribute("aria-expanded", "false");
-        ruleToggleBtn.classList.remove(
-          "kb-rule-chip--open",
-          "kb-rule-chip--allow",
-          "kb-rule-chip--block",
-        );
-        return;
-      }
-
-      if (status.state === "paused") {
-        ruleDisclosureOpen = false;
-      }
-
-      const ruleLabel = formatChannelRuleLabel(status.channelRule);
-      ruleToggleBtn.textContent = `Rule: ${ruleLabel} ▾`;
-      ruleToggleBtn.setAttribute("aria-label", `Channel rule: ${ruleLabel}`);
-      ruleToggleBtn.title = `Channel activation rule (Default uses ${formatActivationModeLabel(status.activationMode)})`;
-      ruleToggleBtn.setAttribute("aria-expanded", ruleDisclosureOpen ? "true" : "false");
-      ruleToggleBtn.classList.toggle("kb-rule-chip--open", ruleDisclosureOpen);
-      ruleToggleBtn.classList.toggle("kb-rule-chip--allow", status.channelRule === "allow");
-      ruleToggleBtn.classList.toggle("kb-rule-chip--block", status.channelRule === "block");
-      channelRuleRow.hidden = !ruleDisclosureOpen;
-    } else {
-      channelRuleRow.hidden = !canSetRule;
-      if (!canSetRule || !status) return;
+    if (ruleLabelEl) {
+      ruleLabelEl.hidden = !canSetRule;
+    }
+    channelRuleSelect.hidden = !canSetRule;
+    if (!canSetRule || !status) {
+      channelRuleSelect.classList.remove("kb-rule-select--allow", "kb-rule-select--block");
+      return;
     }
 
-    const currentVal = status.channelRule ?? "auto";
-    for (const radio of channelRuleRadios) {
-      radio.checked =
-        radio.value === currentVal || (currentVal === "auto" && radio.value === "default");
-    }
+    const currentVal = status.channelRule ?? "default";
+    channelRuleSelect.value = currentVal;
+    channelRuleSelect.title = "Channel activation rule";
+    channelRuleSelect.classList.toggle("kb-rule-select--allow", status.channelRule === "allow");
+    channelRuleSelect.classList.toggle("kb-rule-select--block", status.channelRule === "block");
   };
 
   const syncPausedVisualRestraint = (isPaused: boolean, isDormant = false): void => {
-    ruleToggleBtn?.classList.toggle("kb-paused-muted", isPaused);
+    ruleLabelEl?.classList.toggle("kb-paused-muted", isPaused);
+    channelRuleSelect.classList.toggle("kb-paused-muted", isPaused);
     layoutControlsEl?.classList.toggle("kb-paused-muted", isPaused || isDormant);
     masksBarEl?.classList.toggle("kb-paused-muted", isPaused);
     copyCodeBtn.classList.toggle("kb-paused-muted", isPaused);
@@ -1041,7 +1013,7 @@ export async function initPopupView(): Promise<void> {
 
     if (modeTagEl) {
       modeTagEl.textContent = formatActivationModeLabel(status.activationMode);
-      modeTagEl.hidden = Boolean(ruleToggleBtn && !ruleToggleBtn.hidden);
+      modeTagEl.hidden = !channelRuleSelect.hidden;
     }
 
     if (status.state === "excluded_shorts") {
@@ -1050,6 +1022,7 @@ export async function initPopupView(): Promise<void> {
       closeLayoutForm();
       setStatusDot("dormant", "Disabled on YouTube Shorts");
       channelNameEl.textContent = "YouTube Shorts";
+      channelNameEl.title = "YouTube Shorts";
       setSubline("Masks are disabled on Shorts.", true);
       toggleActiveBtn.hidden = true;
       addMaskBtn.disabled = true;
@@ -1065,8 +1038,10 @@ export async function initPopupView(): Promise<void> {
       resetMutationFollowUp();
       closeLayoutForm();
       setStatusDot("dormant", "Standby");
-      channelNameEl.textContent =
+      const noVideoLabel =
         status.platform === "twitch" ? "No live player" : "No video player";
+      channelNameEl.textContent = noVideoLabel;
+      channelNameEl.title = noVideoLabel;
       setSubline("Open a video or stream to add masks.", true);
       toggleActiveBtn.hidden = true;
       addMaskBtn.disabled = true;
@@ -1082,7 +1057,13 @@ export async function initPopupView(): Promise<void> {
       resetMutationFollowUp();
       closeLayoutForm();
       setStatusDot("paused", "Paused in Picture-in-Picture");
-      channelNameEl.textContent = status.channelId ?? "Picture-in-Picture";
+      const pipDisplay = status.channelDisplayName?.trim();
+      const pipLabel = pipDisplay || status.channelId || "Picture-in-Picture";
+      channelNameEl.textContent = pipLabel;
+      channelNameEl.title =
+        pipDisplay && status.channelId && pipDisplay.toLowerCase() !== status.channelId.toLowerCase()
+          ? `${pipDisplay} (${status.channelId})`
+          : pipLabel;
       setSubline("Masks pause during Picture-in-Picture.");
       toggleActiveBtn.hidden = true;
       addMaskBtn.disabled = true;
@@ -1095,13 +1076,24 @@ export async function initPopupView(): Promise<void> {
 
     if (status.isEmbed) {
       channelNameEl.textContent = "Embedded player";
+      channelNameEl.title = "Embedded player";
     } else if (status.channelId) {
-      channelNameEl.textContent = status.channelDisplayName
-        ? `${status.channelDisplayName} (${status.channelId})`
-        : status.channelId;
+      const displayName = status.channelDisplayName?.trim();
+      if (displayName) {
+        channelNameEl.textContent = displayName;
+        channelNameEl.title =
+          displayName.toLowerCase() !== status.channelId.toLowerCase()
+            ? `${displayName} (${status.channelId})`
+            : displayName;
+      } else {
+        channelNameEl.textContent = status.channelId;
+        channelNameEl.title = status.channelId;
+      }
     } else {
-      channelNameEl.textContent =
+      const detectingLabel =
         status.platform === "twitch" ? "Twitch (detecting...)" : "YouTube (detecting...)";
+      channelNameEl.textContent = detectingLabel;
+      channelNameEl.title = detectingLabel;
     }
 
     if (status.state === "dormant_non_chess") {
@@ -1110,13 +1102,13 @@ export async function initPopupView(): Promise<void> {
       closeLayoutForm();
       setStatusDot("dormant", "Dormant");
       if (status.activationReason === "channel_rule_block") {
-        setSubline("Dormant · Ignored channel", true);
+        setSubline("Dormant · Ignored", true);
       } else if (status.activationReason === "manual_only_dormant") {
         setSubline("Dormant · Manual mode", true);
       } else if (status.isEmbed) {
-        setSubline("Dormant · Session-only embed", true);
+        setSubline("Dormant · Embed", true);
       } else {
-        setSubline("Dormant · Non-chess video", true);
+        setSubline("Dormant · Non-chess", true);
       }
 
       toggleActiveBtn.hidden = false;
@@ -1161,8 +1153,8 @@ export async function initPopupView(): Promise<void> {
       addMaskBtn.disabled = true;
       setAddMaskButtonStyle(addMaskBtn, false);
       addMaskBtn.title = globallyDisabled
-        ? "Enable KibitzBlock to add masks"
-        : "Resume KibitzBlock to add masks";
+        ? "Enable to add masks"
+        : "Resume to add masks";
       addMaskBtn.textContent = "+ Add Mask";
       renderMaskListAndActions(status, !globallyDisabled);
       return;
@@ -1182,26 +1174,15 @@ export async function initPopupView(): Promise<void> {
         : "Pause KibitzBlock for this video",
     );
 
-    const sublineParts: string[] = [];
-    if (status.tabOverride === "active" && status.channelRule === "block") {
-      sublineParts.push("Session wake");
-    } else if (status.activationReason === "channel_rule_allow") {
-      sublineParts.push("Always (Channel)");
-    } else if (status.twitchCategory && status.twitchCategory.toLowerCase() === "chess") {
-      sublineParts.push("Twitch Chess");
+    if (status.tabOverride === "active" || status.activationReason === "tab_override_active") {
+      setSubline("Active for this video", false);
+    } else if (status.maskCount === 0 && status.suppressedAutoCount > 0) {
+      setSubline("Cleared for this video", false);
+    } else if (status.maskCount === 0 && status.autoDetectActive) {
+      setSubline(status.autoDetectPhase === "hidden" ? "Camera cut" : "Scanning", false);
+    } else {
+      setSubline(null, false);
     }
-
-    if (status.maskCount === 0) {
-      if (status.suppressedAutoCount > 0) {
-        sublineParts.unshift("Cleared for this video");
-      } else if (status.autoDetectActive) {
-        sublineParts.unshift(status.autoDetectPhase === "hidden" ? "Camera cut" : "Scanning");
-      } else if (sublineParts.length === 0) {
-        sublineParts.push("No masks yet");
-      }
-    }
-
-    setSubline(sublineParts.length > 0 ? sublineParts.join(" · ") : null, false);
 
     addMaskBtn.disabled = false;
     setAddMaskButtonStyle(addMaskBtn, true);
@@ -1440,33 +1421,26 @@ export async function initPopupView(): Promise<void> {
     showInlineFeedback(copied ? "Copied" : "Copy failed", !copied);
   });
 
-  // Channel rule disclosure chip & radio pill
-  ruleToggleBtn?.addEventListener("click", () => {
-    if (!currentStatus || ruleToggleBtn.hidden) return;
-    ruleDisclosureOpen = !ruleDisclosureOpen;
-    syncChannelRuleControl(currentStatus);
-  });
-
-  for (const radio of channelRuleRadios) {
-    radio.addEventListener("change", async () => {
-      if (!radio.checked || !currentStatus) return;
-      scanRefreshAttempts = 0;
-      resetMutationFollowUp();
-      closeLayoutForm();
-      maskListController.clearHover();
-      const rule: ChannelRule | null =
-        radio.value === "allow" ? "allow" : radio.value === "block" ? "block" : null;
-      const res = await sendMessageToActiveTab<ContentResponse>({
-        type: "KB_SET_CHANNEL_RULE",
-        rule,
-      });
-      if (res && res.ok && "status" in res) {
-        renderStatus(res.status);
-      } else {
-        await refreshStatus();
-      }
+  // Channel rule native <select>
+  channelRuleSelect.addEventListener("change", async () => {
+    if (!currentStatus) return;
+    scanRefreshAttempts = 0;
+    resetMutationFollowUp();
+    closeLayoutForm();
+    maskListController.clearHover();
+    const val = channelRuleSelect.value;
+    const rule: ChannelRule | null =
+      val === "allow" ? "allow" : val === "block" ? "block" : null;
+    const res = await sendMessageToActiveTab<ContentResponse>({
+      type: "KB_SET_CHANNEL_RULE",
+      rule,
     });
-  }
+    if (res && res.ok && "status" in res) {
+      renderStatus(res.status);
+    } else {
+      await refreshStatus();
+    }
+  });
 
   // 2x2 Quick Toggles
   autoDetectCheckbox.addEventListener("change", () => {

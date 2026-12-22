@@ -19,15 +19,23 @@ import type {
 } from "../types.js";
 import {
   canonicalizeChannelId,
+  countTotalPresetMasks,
+  estimateChannelPresetSyncBytes,
+  MAX_MASK_LABEL_LENGTH,
+  MAX_MASKS_PER_USER_LAYOUT,
+  MAX_TOTAL_MASKS_PER_CHANNEL,
+  MAX_USER_LAYOUTS_PER_CHANNEL,
   normalizeChannelPreset,
   normalizeOpaqueHexColor,
   SCHEMA_VERSION,
+  SYNC_QUOTA_BYTES_PER_ITEM,
 } from "./schema.js";
 
 export const SHARE_CODE_PREFIX = "KB1:";
-const MAX_SHARE_CODE_LENGTH = 16_384;
-const MAX_VARIANTS = 16;
-const MAX_MASKS_PER_VARIANT = 24;
+const MAX_SHARE_CODE_LENGTH = 11_000;
+const MAX_VARIANTS = MAX_USER_LAYOUTS_PER_CHANNEL;
+const MAX_MASKS_PER_VARIANT = MAX_MASKS_PER_USER_LAYOUT;
+const WORST_CASE_CHANNEL_ID_FOR_QUOTA_ESTIMATE = "/channel/UC0123456789abcdefghijkl";
 
 const BASE64URL_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -298,7 +306,9 @@ function validateStrictMask(
     ) {
       return { ok: false, error: `${path}.solidVariant must be "slate" or "black".` };
     }
-    mask.solidVariant = input.solidVariant as SolidColorVariant;
+    if (style === "solid") {
+      mask.solidVariant = input.solidVariant as SolidColorVariant;
+    }
   }
 
   if (input.customColor !== undefined) {
@@ -326,8 +336,11 @@ function validateStrictMask(
       return { ok: false, error: `${path}.label must be a string.` };
     }
     const trimmed = input.label.trim();
-    if (trimmed.length > 48) {
-      return { ok: false, error: `${path}.label must be <= 48 characters.` };
+    if (trimmed.length > MAX_MASK_LABEL_LENGTH) {
+      return {
+        ok: false,
+        error: `${path}.label must be <= ${MAX_MASK_LABEL_LENGTH} characters.`,
+      };
     }
     if (trimmed.length > 0) {
       mask.label = trimmed;
@@ -338,7 +351,7 @@ function validateStrictMask(
     if (input.verificationMode !== "verified" && input.verificationMode !== "static") {
       return { ok: false, error: `${path}.verificationMode must be "verified" or "static".` };
     }
-    if (role === "eval" || input.verificationMode === "static") {
+    if (role === "eval") {
       mask.verificationMode = input.verificationMode;
     }
   }
@@ -532,6 +545,14 @@ export function validateShareCodePayload(input: unknown): ShareCodeDecodeResult 
     variants.push(res.variant);
   }
 
+  const totalMasks = countTotalPresetMasks(variants);
+  if (totalMasks > MAX_TOTAL_MASKS_PER_CHANNEL) {
+    return {
+      ok: false,
+      error: `Share Code exceeds limit of ${MAX_TOTAL_MASKS_PER_CHANNEL} total masks per channel.`,
+    };
+  }
+
   const payload: ShareCodePayload = {
     schemaVersion: SCHEMA_VERSION,
     variants,
@@ -539,6 +560,23 @@ export function validateShareCodePayload(input: unknown): ShareCodeDecodeResult 
   if (platform) payload.platform = platform;
   if (channelId) payload.channelId = channelId;
   if (displayName) payload.displayName = displayName;
+
+  // Validate that the imported preset fits strictly under Chromium/Firefox storage.sync 8,192-byte item limit.
+  const estimatedPreset: ChannelPreset = {
+    schemaVersion: SCHEMA_VERSION,
+    platform: platform ?? "youtube",
+    channelId: channelId ?? WORST_CASE_CHANNEL_ID_FOR_QUOTA_ESTIMATE,
+    ...(displayName ? { displayName } : {}),
+    variants,
+    activeVariantId: variants[0]!.id,
+    updatedAt: 9_999_999_999_999,
+  };
+  if (estimateChannelPresetSyncBytes(estimatedPreset) >= SYNC_QUOTA_BYTES_PER_ITEM) {
+    return {
+      ok: false,
+      error: "Share Code exceeds the 8 KB per-channel sync storage limit. Reduce masks or shorten layout names.",
+    };
+  }
 
   return { ok: true, payload };
 }

@@ -6,7 +6,7 @@
  */
 
 import { clamp } from "../geometry/content-rect.js";
-import type { FrameBuffer } from "../types.js";
+import type { FrameBuffer, NormalizedRect } from "../types.js";
 
 /** Precomputed single-pass grayscale luminance & chroma saturation view over an RGBA FrameBuffer. */
 export interface GrayFrame {
@@ -690,6 +690,63 @@ export function classifyVerticalBarProfile(
 
 const SCENE_GRID_COLS = 8;
 const SCENE_GRID_ROWS = 6;
+const RECT_SIG_COLS = 8;
+const RECT_SIG_ROWS = 8;
+
+/**
+ * Extract a compact 64-sample (8x8) bare-square-corner luminance signature strictly inside `rect`
+ * (~0.003 ms) so Board Focus can distinguish real camera cuts inside a locked chessboard from
+ * external webcam/overlay changes, piece moves, or brief 1-2 tick board-detection dips.
+ */
+export function computeRectLumaSignature(
+  input: FrameBuffer | GrayFrame,
+  rect: NormalizedRect,
+): Uint8Array {
+  const sig = new Uint8Array(RECT_SIG_COLS * RECT_SIG_ROWS);
+  const w = input.width;
+  const h = input.height;
+  if (w < 1 || h < 1 || rect.w <= 0 || rect.h <= 0) {
+    return sig;
+  }
+
+  const rx0 = clamp(rect.x, 0, 1);
+  const ry0 = clamp(rect.y, 0, 1);
+  const rx1 = clamp(rect.x + rect.w, rx0, 1);
+  const ry1 = clamp(rect.y + rect.h, ry0, 1);
+  const rw = rx1 - rx0;
+  const rh = ry1 - ry0;
+  if (rw <= 0 || rh <= 0) {
+    return sig;
+  }
+
+  const hasLuma = "luma" in input;
+  const luma = hasLuma ? input.luma : null;
+  const data = hasLuma ? null : input.data;
+  if (!hasLuma && (!data || data.length < w * h * 4)) {
+    return sig;
+  }
+
+  let k = 0;
+  for (let gy = 0; gy < RECT_SIG_ROWS; gy++) {
+    const ny = ry0 + ((gy + 0.2) / RECT_SIG_ROWS) * rh;
+    const y = clamp(Math.floor(ny * h), 0, h - 1);
+    const rowOff = y * w;
+    for (let gx = 0; gx < RECT_SIG_COLS; gx++) {
+      const nx = rx0 + ((gx + 0.2) / RECT_SIG_COLS) * rw;
+      const x = clamp(Math.floor(nx * w), 0, w - 1);
+      if (luma) {
+        sig[k++] = luma[rowOff + x] ?? 0;
+      } else {
+        const p = (rowOff + x) << 2;
+        const r = data![p]!;
+        const g = data![p + 1]!;
+        const b = data![p + 2]!;
+        sig[k++] = (77 * r + 150 * g + 29 * b) >> 8;
+      }
+    }
+  }
+  return sig;
+}
 
 /**
  * Extract a compact 48-sample (8x6) luminance signature across a FrameBuffer (~0.01 ms)

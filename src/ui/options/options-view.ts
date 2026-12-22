@@ -10,12 +10,16 @@
 
 import { EXTERNAL_LINKS } from "../../config/links.js";
 import {
+  countTotalPresetMasks,
   DEFAULT_BOARD_FOCUS_COLOR,
+  estimateChannelPresetSyncBytes,
+  MAX_TOTAL_MASKS_PER_CHANNEL,
   normalizeOpaqueHexColor,
   normalizeRecordedPeekKey,
   normalizeUserSettings,
   parseChannelRuleKey,
   PLAYER_SHORTCUT_WARNINGS,
+  SYNC_QUOTA_BYTES_PER_ITEM,
   updateChannelRules,
 } from "../../core/presets/schema.js";
 import {
@@ -300,7 +304,7 @@ export async function initOptionsView(): Promise<void> {
       btn.setAttribute("data-swatch-hex", swatch.hex);
       btn.setAttribute("aria-pressed", "false");
       btn.setAttribute("aria-label", `${swatch.label} ${swatch.hex}`);
-      btn.title = `${swatch.label} (${swatch.hex})`;
+      btn.title = `${swatch.label} ${swatch.hex}`;
 
       const fill = document.createElement("span");
       fill.className = "kb-swatch-fill";
@@ -368,7 +372,7 @@ export async function initOptionsView(): Promise<void> {
     if (autoDetectDesc) {
       autoDetectDesc.textContent = isManualOnly
         ? "Disabled while Activation Mode is Manual Only (channels with an Always rule still auto-detect)"
-        : "Automatically find vertical eval bars and fade masks out during camera cuts (runs locally)";
+        : "Find vertical eval bars locally and fade out on camera cuts";
     }
 
     for (const r of modeRadios) {
@@ -870,6 +874,28 @@ export async function initOptionsView(): Promise<void> {
         "error",
       );
       importChannelInput.focus();
+      return;
+    }
+
+    if (countTotalPresetMasks(preset.variants) > MAX_TOTAL_MASKS_PER_CHANNEL) {
+      clearPendingOverwrite();
+      importCodeInput.setAttribute("aria-invalid", "true");
+      setImportMessage(
+        `Preset exceeds the maximum of ${MAX_TOTAL_MASKS_PER_CHANNEL} total masks per channel.`,
+        "error",
+      );
+      importCodeInput.focus();
+      return;
+    }
+
+    if (estimateChannelPresetSyncBytes(preset) >= SYNC_QUOTA_BYTES_PER_ITEM) {
+      clearPendingOverwrite();
+      importCodeInput.setAttribute("aria-invalid", "true");
+      setImportMessage(
+        "Preset exceeds the 8 KB per-channel sync storage limit. Reduce masks or shorten layout names.",
+        "error",
+      );
+      importCodeInput.focus();
       return;
     }
 

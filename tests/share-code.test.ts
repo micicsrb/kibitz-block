@@ -408,5 +408,57 @@ describe("KB1: Preset Share Code codec", () => {
       ],
     });
     expect(decodeShareCode(badManualBoardRect).ok).toBe(false);
+
+    // Reject KB1 codes exceeding the channel-wide 24-mask cap or 8 KB sync storage limit.
+    const overMaskCap = makeRawKb1({
+      schemaVersion: 1,
+      platform: "youtube",
+      channelId: "@gothamchess",
+      variants: Array.from({ length: 4 }, (_, vIdx) => ({
+        id: `v${vIdx + 1}`,
+        name: `Layout ${vIdx + 1}`,
+        masks: Array.from({ length: 7 }, (_, mIdx) => ({
+          id: `m${mIdx + 1}`,
+          rect: { x: 0.05 + mIdx * 0.08, y: 0.1, w: 0.03, h: 0.7 },
+          role: "eval",
+          style: "solid",
+          solidVariant: "slate",
+        })),
+      })),
+    });
+    const decodedOverCap = decodeShareCode(overMaskCap);
+    expect(decodedOverCap.ok).toBe(false);
+    if (!decodedOverCap.ok) {
+      expect(decodedOverCap.error).toMatch(/24/);
+    }
+
+    const oversizedSyncBytes = makeRawKb1({
+      schemaVersion: 1,
+      platform: "youtube",
+      channelId: "/channel/UC0123456789abcdefghijkl",
+      displayName: "将".repeat(80),
+      variants: Array.from({ length: 6 }, (_, vIdx) => ({
+        id: `v${vIdx + 1}`,
+        name: `${"棋".repeat(60)}${vIdx + 1}`,
+        manualBoardRect: { x: 0.1425, y: 0.0625, w: 0.5255, h: 0.8755 },
+        masks: Array.from({ length: 4 }, (_, mIdx) => ({
+          id: `m${mIdx + 1}`,
+          rect: { x: 0.05 + mIdx * 0.08, y: 0.1, w: 0.03, h: 0.7 },
+          role: "eval",
+          style: "solid",
+          solidVariant: "slate",
+          customColor: "#1a2b3c",
+          verificationMode: "verified",
+          boardSide: "right",
+          hidden: true,
+          label: "駒".repeat(24),
+        })),
+      })),
+    });
+    const decodedOversized = decodeShareCode(oversizedSyncBytes);
+    expect(decodedOversized.ok).toBe(false);
+    if (!decodedOversized.ok) {
+      expect(decodedOversized.error).toMatch(/8 KB|length/i);
+    }
   });
 });

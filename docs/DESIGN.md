@@ -96,8 +96,8 @@ Eliminate outer card-in-card nesting and lock a 3-zone vertical shell where **on
 
 ```text
 body / .kb-popup (width: 360px; max-height: 580px; display: flex; flex-direction: column; overflow: hidden)
-├── 1. Header Bar          (flex-shrink: 0, 44px)  Brand + Status Dot | Pause/Resume/Activate + Gear
-├── 2. Context Strip       (flex-shrink: 0, ~36px) Platform + Channel + collapsed "Rule: Default ▾" chip (expands 3-way Rule track)
+├── 1. Header Bar          (flex-shrink: 0, 44px)  Brand + Status Dot | Pause/Resume/Activate (min 72px) + Gear
+├── 2. Context Strip       (flex-shrink: 0, ~36px) Platform + Channel + compact native Rule <select> (112px)
 ├── 3. Status/Warn Banner  (flex-shrink: 0, 0 or 28-36px, conditional: Paused / Degraded / Notice)
 ├── 4. Board Focus Strip   (flex-shrink: 0, 38px)  Board Focus label + Pick/Clear chip + CSS Switch
 ├── 5. Masks Workspace     (flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column)
@@ -128,18 +128,17 @@ Move Pause / Wake out of the channel card into the `44px` header so power state 
 | :--- | :--- | :--- | :--- | :--- |
 | **Ready (Active)** | Emerald `#22c55e` + soft ring | Secondary ghost `Pause` (`--kb-surface-elevated`) | None | Primary Visor Blue |
 | **Paused (`tab_override_paused`)** | Amber `#f59e0b` + soft ring | **Primary Visor Blue `Resume`** | Slim `28px` amber-tinted strip: `"Paused for this video"` (secondary controls muted via `.kb-paused-muted` at `opacity: 0.56`) | Neutral muted disabled (not blue) |
-| **Dormant (`dormant_non_chess`)** | Muted slate `#64748b` (no glow) | Secondary ghost `Activate` (`--kb-surface-elevated`) | None (channel subline reads `Dormant · Non-chess video`; Board Focus & Layout strips muted/disabled while `Activate`, `Rule` chip, `+ Add Mask`, and 2x2 toggles stay live) | Primary Visor Blue (single blue CTA) |
+| **Dormant (`dormant_non_chess`)** | Muted slate `#64748b` (no glow) | Secondary ghost `Activate` (`--kb-surface-elevated`) | None (channel subline reads `Dormant · Non-chess video`; Board Focus & Layout strips muted/disabled while `Activate`, `Rule` select, `+ Add Mask`, and 2x2 toggles stay live) | Primary Visor Blue (single blue CTA) |
 | **Shorts / No Video / Global Off** | Muted slate `#64748b` | Hidden (or `Enable` when globally off) | Slim neutral notice strip | Disabled |
 
 ### 4.2 Context Strip & Compact Channel Rule
 - Replaces the `102px` boxed `#kb-status-card` with a clean full-bleed `--kb-surface` band separated by `1px solid var(--kb-border-subtle)` (`padding: 7px 12px 8px`, `gap: 6px`).
-- **Line 1 (`20px`):** Platform badge (`YOUTUBE` / `TWITCH`) + single-line truncated channel name (`font-weight: 600; text-overflow: ellipsis`) + right-aligned collapsed disclosure chip `Rule: Default ▾` (`#kb-rule-toggle`, reflecting `Default` / `Always` / `Ignore`, falling back to the muted mode tag when no channel context is available).
-- **Expandable Rule Row (`24px`, collapsed by default):** Clicking the `Rule: ... ▾` chip toggles `#kb-channel-rule-row`, revealing the compact recessed `--kb-track` segmented radio pill preserving `#kb-rule-default`, `#kb-rule-allow`, and `#kb-rule-block` inputs (`Default | Always | Ignore`).
+- **Line 1 (`24px`):** Platform badge (`YOUTUBE` / `TWITCH`) + single-line truncated channel name (`font-weight: 600; text-overflow: ellipsis`) + right-aligned compact native `<select id="kb-channel-rule">` (`width: 112px; flex-shrink: 0;`, options `Rule: Default`, `Rule: Always`, `Rule: Ignore`, zero horizontal or vertical layout shift when switching rules; falls back to the muted mode tag when no channel context is available).
 
 ### 4.3 Board Focus Mode Strip (Popup)
 - Dedicated `38px` horizontal band (`background: var(--kb-bg); border-bottom: 1px solid var(--kb-border-subtle); padding: 0 12px`):
   - Left: Minimalist board-frame SVG icon + `Board Focus` label + subtle status micro-pill when active (`Auto` or `Custom`).
-  - Right: Compact `Pick` (target icon + `Set board`, shown when Board Focus is enabled so users on bar-less streams can 1-drag a board rect, plus `×` clear button when `hasManualBoardRect` is true) + sleek `32x18px` CSS toggle switch (`#kb-toggle-board-focus`).
+  - Right: Compact `Pick` (target icon + `Set board`, shown when Board Focus is enabled so users can 1-click any detected board or drag a custom board rect, plus `×` clear button when `hasManualBoardRect` is true) + sleek `32x18px` CSS toggle switch (`#kb-toggle-board-focus`).
 - Muted (`opacity: 0.56` via `.kb-board-strip--disabled`) and disabled cleanly while `state === "paused"`, `state === "dormant_non_chess"`, or on unsupported routes.
 
 ### 4.4 Layout Strip & Masks Header (Popup)
@@ -151,10 +150,10 @@ Move Pause / Wake out of the channel card into the `44px` header so power state 
 - **Redraw is removed completely** (freeing `26px` per row and removing `replaceMaskId` branches).
 - **Row Layout (`34px` height, `padding: 0 7px`, `gap: 6px`, `border-radius: 6px`, `background: var(--kb-surface)` with `1px solid var(--kb-border-subtle)`):**
   1. **Role `<select>`** (`Eval` / `Other`, `54px`, disabled on `AUTO`).
-  2. **Style Swatch Trigger Button** (`min-width: 98px`, `height: 24px`, `padding: 0 6px`, `gap: 5px`): displays a `12x12` visual indicator (solid color dot with `1px rgba(255,255,255,0.22)` ring for Slate/Black/`customColor`; half-tone icon for `Match`; frosted dot for `Blur`) + concise label (`Match`, `Blur`, preset name `Slate`/`Black`/`Midnight`/`Charcoal`/`Chess.com`/`Lichess`, or raw `#rrggbb` for custom hexes) + tiny `▾` caret.
+  2. **Style Swatch Trigger Button** (`width: 104px`, `height: 24px`, `padding: 0 6px`, `gap: 5px`): displays a `12x12` visual indicator (solid color dot with `1px rgba(255,255,255,0.22)` ring for Slate/Black/`customColor`; half-tone icon for `Match`; frosted dot for `Blur`) + concise label (`Match`, `Blur`, preset name `Slate`/`Black`/`Midnight`/`Charcoal`/`Chess.com`/`Lichess`, or raw `#rrggbb` for custom hexes) + tiny `▾` caret.
   3. **Scope / Source** (`flex: 1`): `AUTO` sky-blue pill (`rgba(56,189,248,0.14)` / `#7dd3fc`) or muted `Channel` / `Video` label.
   4. **Eye Toggle (`24x24`):** Hovering anywhere on the row OR directly on the Eye button highlights the mask on the video (preserving hover across `renderMaskList()` rebuilds and `focusout`).
-  5. **Delete `×` (`24x24`, manual rows only):** Turns `--kb-danger-text` on hover.
+  5. **Delete `×` (`24x24`, manual rows only):** Turns `--kb-danger-text` on hover (`#kb-clear-masks` locks `min-width: 72px; text-align: center;` so `Clear` -> `Confirm?` causes zero row shift).
 - **Hidden vs. Paused Row Contrast:**
   - **Hidden (Active session):** Dim ONLY the role select, style button, and scope label (`opacity: 0.48`). Keep the **slashed-Eye button at `opacity: 0.85` (`1.0` on hover)** so unhiding stays obviously clickable. Hovering a hidden row triggers `.kb-mask-ghost` on the video.
   - **Paused (Frozen session):** Dim the entire row (`opacity: 0.46`), disable all controls (`pointer-events: none`), and suppress video hover highlights.
@@ -185,29 +184,27 @@ Keep the proven `740px` centered single-column layout (`options.css`), align tok
 
 ## 6. Shadow DOM Overlay HUD Specifications
 
-### 6.1 Selection Mode HUD Fix (`selection-tool.ts` & `shadow-host.ts`)
-- Fix `.kb-hud` width wrapping bug: `width: max-content; max-width: calc(100% - 24px); flex-wrap: wrap; justify-content: center;` so it renders as a single crisp horizontal bar on standard players (wrapping gracefully only on narrow `<560px` players).
-- Anchor at `bottom: 16px` (or `bottom: 58px` if YouTube/Twitch controls are hovered) with `background: var(--kb-hud-bg); backdrop-filter: blur(10px); border: 1px solid var(--kb-hud-border); box-shadow: var(--kb-hud-shadow);`.
-- Remove idle `opacity: 0.78` (use `opacity: 1` at rest so text never washes out over clocks/cams); keep `.kb-hud--ghost` (`opacity: 0.14; pointer-events: none`) strictly during active box drag.
-- Place `⋮⋮` drag grip inline at the far left (`flex-shrink: 0`), never on a separate stacked row.
+### 6.1 Selection Mode HUD (`selection-tool.ts` & `shadow-host.ts`)
+- **Mask mode:** Crisp drag-to-draw selection with exact dragged boxes by default and opt-in `Auto-crop` HUD toggle (zero hover-snap flicker; single click shows `"Drag to draw a mask."` hint).
+- **Board mode (`Set board`):** Captures the current frame once on entry, runs `detectChessboards()`, and renders subtle dashed outlines over each detected board (highlighting the hovered board in Visor Blue `#60a5fa` via pure O(N) hit-testing with zero per-move readbacks). Single-clicking a highlighted board commits that exact board immediately (`"Click a board or drag · Esc to cancel"`); dragging hides outlines and commits the exact dragged box (`"Drag across a board · Esc to cancel"` when `0` boards are detected).
+- Single-row `.kb-hud` (`width: max-content; max-width: calc(100% - 24px); flex-wrap: wrap; justify-content: center; opacity: 1`) with `background: var(--kb-hud-bg); backdrop-filter: blur(10px); border: 1px solid var(--kb-hud-border); box-shadow: var(--kb-hud-shadow);`, inline `⋮⋮` drag grip (`flex-shrink: 0`), drag-only `.kb-hud--ghost` (`opacity: 0.14; pointer-events: none`), and constant `font-weight: 550` on `.kb-hud-seg-btn` across inactive and `[aria-pressed="true"]` states for zero horizontal HUD jitter.
 
-### 6.2 Board Focus Seamless Subsumed-Mask & Frosted Eval-Guard Rules (`focus-mask.ts` & `mask-layer.ts`)
-- When `boardFocusActive === true`, any mask whose `rect` does not intersect `boardRect` (completely covered by the 4 surround panels) keeps `pointer-events: auto` (preserving click-to-peek, hover outline, and Guess-the-Eval) and applies one of two mode-specific guards:
-  - **Solid Matte (`boardFocusStyle === "solid"`):** Applies `.kb-mask--focus-subsumed { background: transparent !important; backdrop-filter: none !important; }` so outside masks blend invisibly into `#12151c` / custom matte surrounds without mismatched dark stripes.
-  - **Frosted Dark (`boardFocusStyle === "frosted"`):** Applies `.kb-mask--focus-frosted-eval { background: #0e1117 !important; backdrop-filter: none !important; }` to outside `eval` masks so frosted backdrop blur never leaks white-vs-dark evaluation bar ratios, while non-eval masks stay cleanly subsumed.
+### 6.2 Board Focus Seamless Subsumed-Mask & Frosted Eval Underlay (`focus-mask.ts` & `mask-layer.ts`)
+- When `boardFocusActive === true`, every mask whose `rect` lies outside `boardRect` keeps `pointer-events: auto` (preserving click-to-peek, hover outline, and Guess-the-Eval) and applies unified `.kb-mask--focus-subsumed { background: transparent !important; backdrop-filter: none !important; }` in **both** Solid Matte and Frosted Dark modes.
+- **Frosted Dark Eval Underlay (`boardFocusStyle === "frosted"`):** `FocusMaskLayer` renders opaque `#0e1117` `.kb-focus-eval-underlay` blocker element(s) (`pointer-events: none`) inside `.kb-focus-layer` **as earlier DOM siblings before the 4 `.kb-focus-panel` divs**, padded by `2px` on edges away from `boardRect` and strictly clamped outside `boardRect`. This stops white/black eval pixels from entering the `blur(18px)` kernel (zero dark rectangle seam, zero light/dark halo) while fading in lockstep with `.kb-focus-layer`.
 
 ### 6.3 On-Screen Eye Pill (`src/ui/overlay/quick-toggle.ts`)
 - **Placement:** `position: absolute; top: 54px; right: 14px;` inside the Shadow DOM overlay (`z-index` above `maskContainer`, below `guessContainer` and `selectionContainer`). Horizontal collision nudging (`right: <maskWidth + 14>px`, clamped inside `contentRect`) triggers strictly for narrow right-edge bars (`width <= 80px` and `width <= contentRect.width * 0.10`) so wider right-side masks leave the pill anchored cleanly at the top-right.
-- **Dimensions & Dual-Contrast Framing:** `height: 28px; padding: 0 9px; border-radius: 999px; gap: 5px; font-size: 11.5px; font-weight: 600;` with `background: var(--kb-pill-bg); backdrop-filter: blur(8px); border: 1px solid var(--kb-hud-border); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);` (legible over both pure-white and pure-black video frames).
+- **Dimensions & Right-Pinned Eye:** `height: 28px; padding: 0 8px 0 10px; border-radius: 999px; gap: 5px; flex-direction: row-reverse; font-size: 11.5px; font-weight: 600;` with `background: var(--kb-pill-bg); backdrop-filter: blur(8px); border: 1px solid var(--kb-hud-border); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);` (legible over both pure-white and pure-black video frames). Right-pinning the eye keeps it stationary under the cursor across clicks.
 - **Clear Protected vs. Revealed Visual Signaling:**
-  - **Protected (Masks active):** Slashed-eye / visor icon only (ultra-minimal footprint, tooltip `Reveal masks (All/Custom/Auto)`), neutral dark glass.
-  - **Revealed (Masks lifted via pill):** Open-eye icon + compact scope label (`Shown`, `Custom shown`, or `Auto shown`) + Visor Blue accent border (`rgba(59, 130, 246, 0.72)`) and subtle blue tint (`rgba(59, 130, 246, 0.20)`), ensuring the user never forgets spoiler shielding is temporarily off.
+  - **Protected (Masks active):** Slashed-eye / visor icon only (ultra-minimal footprint, tooltip `Show masked regions (All/Custom/Auto)`), neutral dark glass.
+  - **Revealed (Masks lifted via pill):** Label + right-pinned open-eye icon (`[Shown <eye>]`, `[Custom shown <eye>]`, or `[Auto shown <eye>]`) + Visor Blue accent border (`rgba(59, 130, 246, 0.72)`) and subtle blue tint (`rgba(59, 130, 246, 0.20)`), ensuring the user never forgets spoiler shielding is temporarily off.
 - **Idle & Visibility Lifecycle:** Fades to `opacity: 0; pointer-events: none` (`180ms ease`) after `2000ms` of pointer idle; wakes on passive player `pointermove`, pill hover, or keyboard focus; stays `display: none` when disabled in Options, `streamerMode === true`, `SelectionTool` is active, `state !== "ready"`, or `0` matching masks exist for the configured scope.
 
 ### 6.4 Hover Ghost Preview (`.kb-mask-ghost`) & Guess Picker Polish
 - **Ghost Preview:** Single reusable `pointer-events: none` node inside `MaskLayer` shown when hovering a hidden mask row (or its Eye icon) in the popup:
   `border: 2px dashed rgba(96, 165, 250, 0.92); background: rgba(96, 165, 250, 0.12); border-radius: 2px; box-shadow: 0 0 0 1px rgba(15, 19, 27, 0.60);`
-- **Guess Picker (`guess-picker.ts`):** Keep the proven `208 x 84px` 5-step layout and neutral-open focus handling; unify border/shadow to `1px solid var(--kb-hud-border)` + `var(--kb-hud-shadow)` so it pops cleanly over both light board squares and dark Board Focus surrounds.
+- **Guess Picker (`guess-picker.ts`):** Compact `248 x 90px` (`max-width: calc(100% - 16px)`) 5-step dialog (`Guess the eval`) clamped strictly inside `contentRect` (including narrow `< 400px` embeds), neutral-open focus handling, `42px` tiles with `15px` Informant symbols and `10px` monospace `1-5` shortcut hints, clean White/Black `title` + `aria-label` tooltips (`White winning` through `Black winning`), and a bold 3px graded outline + subtle glow directly on the revealed eval bar (`.kb-grade-ring--green`/`amber`/`red`, zero floating badge obstructing board squares).
 
 ---
 

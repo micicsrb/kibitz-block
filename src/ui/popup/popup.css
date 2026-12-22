@@ -172,6 +172,7 @@ html, body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  min-width: 72px;
   height: 26px;
   padding: 0 10px;
   border-radius: var(--kb-radius-md);
@@ -179,6 +180,7 @@ html, body {
   font-size: 11.5px;
   font-weight: 600;
   line-height: 1;
+  text-align: center;
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
@@ -355,48 +357,56 @@ html, body {
   display: none;
 }
 
-.kb-rule-chip {
-  appearance: none;
+.kb-rule-label {
   flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--kb-text-secondary);
+  white-space: nowrap;
+  transition: opacity 120ms ease;
+}
+
+.kb-rule-label[hidden] {
+  display: none;
+}
+
+.kb-rule-select {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 82px;
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 20px 0 8px;
   border-radius: var(--kb-radius-sm);
   border: 1px solid var(--kb-border);
-  background: var(--kb-surface-elevated);
-  color: var(--kb-text-secondary);
+  background-color: var(--kb-surface-elevated);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%239aa6ba' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M3 4.5L6 7.5L9 4.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 5px center;
+  background-size: 9px 9px;
+  color: var(--kb-text);
   font: inherit;
   font-size: 11px;
   font-weight: 550;
-  line-height: 1;
-  white-space: nowrap;
   cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
 }
 
-.kb-rule-chip[hidden] {
+.kb-rule-select[hidden] {
   display: none;
 }
 
-.kb-rule-chip:hover {
-  background: var(--kb-surface-hover);
+.kb-rule-select:hover:not(:disabled) {
+  background-color: var(--kb-surface-hover);
   border-color: var(--kb-border-strong);
-  color: var(--kb-text);
 }
 
-.kb-rule-chip--open {
-  background: var(--kb-surface-hover);
-  border-color: var(--kb-border-strong);
-  color: var(--kb-text);
-}
-
-.kb-rule-chip--allow {
+.kb-rule-select--allow {
   color: var(--kb-ok-text);
   border-color: rgba(34, 197, 94, 0.30);
 }
 
-.kb-rule-chip--block {
+.kb-rule-select--block {
   color: var(--kb-danger-text);
   border-color: var(--kb-danger-border);
 }
@@ -408,7 +418,7 @@ html, body {
 .kb-context-subline {
   font-size: 11px;
   font-weight: 500;
-  color: var(--kb-text-secondary);
+  color: var(--kb-text-muted);
   line-height: 1.3;
   padding-left: 1px;
   overflow: hidden;
@@ -422,75 +432,6 @@ html, body {
 
 .kb-context-subline--dormant {
   color: var(--kb-text-muted);
-}
-
-.kb-rule-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 24px;
-}
-
-.kb-rule-row[hidden] {
-  display: none;
-}
-
-.kb-rule-label {
-  flex-shrink: 0;
-  font-size: 11px;
-  font-weight: 550;
-  color: var(--kb-text-secondary);
-}
-
-.kb-seg-track {
-  flex: 1;
-  height: 24px;
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--kb-radius-md);
-  background: var(--kb-track);
-  border: 1px solid var(--kb-border-subtle);
-}
-
-.kb-seg-option {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: var(--kb-radius-sm);
-  color: var(--kb-text-secondary);
-  font-size: 11px;
-  font-weight: 550;
-  line-height: 1;
-  cursor: pointer;
-  user-select: none;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
-.kb-seg-option input {
-  position: absolute;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.kb-seg-option:hover {
-  color: var(--kb-text);
-}
-
-.kb-seg-option:has(input:checked) {
-  background: var(--kb-surface-elevated);
-  color: var(--kb-text);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.34);
-}
-
-.kb-seg-option:has(input:focus-visible) {
-  outline: 2px solid var(--kb-focus);
-  outline-offset: 1px;
 }
 
 /* 3. Conditional Status / Warning Banner (28px min-height) */
@@ -781,6 +722,7 @@ html, body {
   cursor: pointer;
 }
 
+.kb-rule-select option,
 .kb-layout-select option,
 .kb-role-select option {
   background-color: var(--kb-surface-elevated);
@@ -1088,7 +1030,7 @@ html, body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-width: 98px;
+  width: 104px;
   height: 24px;
   padding: 0 6px;
   flex-shrink: 0;
@@ -1121,6 +1063,9 @@ html, body {
 
 .kb-style-trigger-label {
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   text-align: left;
 }
 
@@ -1479,6 +1424,11 @@ html, body {
   font-weight: 550;
 }
 
+#kb-clear-masks {
+  min-width: 72px;
+  text-align: center;
+}
+
 .kb-btn--ghost-danger:hover:not(:disabled),
 .kb-btn--confirm-danger {
   background: var(--kb-danger-bg);
@@ -1621,12 +1571,9 @@ kbd {
 /* Focus-visible parity across all interactive elements */
 .kb-header-btn:focus-visible,
 .kb-icon-btn:focus-visible,
-.kb-rule-chip:focus-visible,
 .kb-chip-btn:focus-visible,
-.kb-layout-select:focus-visible,
 .kb-mini-btn:focus-visible,
 .kb-layout-save:focus-visible,
-.kb-role-select:focus-visible,
 .kb-style-trigger:focus-visible,
 .kb-row-btn:focus-visible,
 .kb-drawer-mode-btn:focus-visible,
@@ -1637,12 +1584,29 @@ kbd {
   outline-offset: 2px;
 }
 
+.kb-rule-select:focus-visible,
+.kb-layout-select:focus-visible,
+.kb-role-select:focus-visible {
+  outline: none;
+  border-color: var(--kb-accent);
+  box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.2);
+}
+
+@media (forced-colors: active) {
+  .kb-rule-select:focus-visible,
+  .kb-layout-select:focus-visible,
+  .kb-role-select:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .kb-status-dot,
   .kb-header-btn,
   .kb-icon-btn,
-  .kb-rule-chip,
-  .kb-seg-option,
+  .kb-rule-label,
+  .kb-rule-select,
   .kb-chip-btn,
   .kb-switch,
   .kb-switch::after,

@@ -218,9 +218,7 @@ describe("v1.0.1 UX & logic fixes", () => {
         expect(clearMasksBtn.disabled).toBe(false);
         expect(streamerCheckbox.disabled).toBe(false);
         expect(ytProgressCheckbox.disabled).toBe(false);
-        for (const id of ["kb-rule-default", "kb-rule-allow", "kb-rule-block"]) {
-          expect(activeDom.elementsById.get(id)!.disabled).toBe(false);
-        }
+        expect(activeDom.elementsById.get("kb-channel-rule")!.disabled).toBe(false);
 
         // CRITICAL: Persisted storage.sync preferences were NEVER overwritten!
         expect(syncSetSpy).not.toHaveBeenCalled();
@@ -325,7 +323,11 @@ describe("v1.0.1 UX & logic fixes", () => {
       });
       expect(autoCropBtn.disabled).toBe(false);
       expect(autoCropBtn.getAttribute("aria-pressed")).toBe("false");
-      expect(hintEl.textContent).toBe("Drag for exact box · Click to snap");
+      expect(hintEl.textContent).toBe("Drag to draw a mask · Esc to cancel");
+
+      // Idle hover does NOT sample frames or render any hover-snap preview.
+      backdrop.dispatch("pointermove", { button: 0, pointerId: 1, clientX: 98, clientY: 180 });
+      expect(captureFrame).not.toHaveBeenCalled();
 
       runDragGesture(backdrop, dragStart, dragEnd);
       expect(commits).toHaveLength(1);
@@ -347,7 +349,7 @@ describe("v1.0.1 UX & logic fixes", () => {
       expect(commits[1]!.rect).toEqual(expectedSnappedRect);
       expect(captureFrame).toHaveBeenCalledTimes(1);
 
-      // 3) Single click continues to trigger Click-to-Snap when pixel readback is available.
+      // 3) Single click without dragging does NOT commit or sample; shows a brief warn hint.
       tool.start({
         channelId: "@gothamchess",
         canvasDegraded: false,
@@ -357,12 +359,13 @@ describe("v1.0.1 UX & logic fixes", () => {
       const clickPt = { x: 98, y: 180 };
       backdrop.dispatch("pointerdown", { button: 0, pointerId: 2, clientX: clickPt.x, clientY: clickPt.y });
       backdrop.dispatch("pointerup", { button: 0, pointerId: 2, clientX: clickPt.x, clientY: clickPt.y });
-      expect(commits).toHaveLength(3);
-      expect(commits[2]!.rect.w).toBeGreaterThan(0.015);
-      expect(commits[2]!.rect.w).toBeLessThan(0.05);
+      expect(commits).toHaveLength(2);
+      expect(captureFrame).toHaveBeenCalledTimes(1);
+      expect(hintEl.textContent).toBe("Drag to draw a mask.");
+      expect(hintEl.classList.contains("kb-hud-hint--info")).toBe(false);
     });
 
-    it("disables Auto-crop, Match style, and Click-to-Snap while degraded and keeps exact manual drag working", () => {
+    it("disables Auto-crop and Match style while degraded and keeps exact manual drag working", () => {
       activeDom = installMockDom();
       const container = new FakeElement("DIV");
       const contentRect: PixelRect = { x: 0, y: 0, width: 640, height: 360 };
@@ -393,17 +396,18 @@ describe("v1.0.1 UX & logic fixes", () => {
       expect(autoCropBtn.disabled).toBe(true);
       expect(autoCropBtn.getAttribute("aria-pressed")).toBe("false");
       expect(matchBtn.disabled).toBe(true);
-      expect(hintEl.textContent).toBe("Drag to draw box (snap unavailable)");
+      expect(hintEl.textContent).toBe("Drag to draw a mask (Auto-crop unavailable)");
 
       // Clicking Auto-crop while disabled does nothing.
       autoCropBtn.dispatch("click");
       expect(autoCropBtn.getAttribute("aria-pressed")).toBe("false");
 
-      // Single click does not snap or call captureFrame.
+      // Single click shows the drag hint and does not call captureFrame.
       backdrop.dispatch("pointerdown", { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
       backdrop.dispatch("pointerup", { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
       expect(commits).toHaveLength(0);
       expect(captureFrame).not.toHaveBeenCalled();
+      expect(hintEl.textContent).toBe("Drag to draw a mask.");
 
       // Exact manual drag still works seamlessly and uses Slate fallback fill.
       runDragGesture(backdrop, { x: 80, y: 40 }, { x: 112, y: 320 });

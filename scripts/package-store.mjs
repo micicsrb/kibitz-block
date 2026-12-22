@@ -56,6 +56,9 @@ const IGNORED_FILE_NAMES = new Set([".DS_Store", "Thumbs.db", "Desktop.ini"]);
 
 const FORBIDDEN_ZIP_PATTERNS = [
   /(?:^|\/)docs\/screenshots(?:\/|$)/,
+  /(?:^|\/)docs\/DESIGN\.md$/,
+  /(?:^|\/)\.design-baseline(?:\/|$)/,
+  /(?:^|\/)artifacts(?:\/|$)/,
   /(?:^|\/)fixtures\/raw(?:\/|$)/,
   /(?:^|\/)fixtures\/debug(?:\/|$)/,
   /(?:^|\/)fixtures\/debug-out(?:\/|$)/,

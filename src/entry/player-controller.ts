@@ -7,10 +7,15 @@
  * overlay mounting, peek/Guess-the-Eval, Streamer Mode, and Popup messaging.
  */
 
+import {
+  detectChessboards,
+  verifyChessboardAtOrInsideRoi,
+} from "../core/cv/chessboard.js";
 import { verifyEvalRoi } from "../core/cv/eval-detector.js";
 import type { TrackedEvalBar } from "../core/cv/temporal.js";
 import {
   type HotkeyPeekAction,
+  isEvalMaskBelongingToFocusedBoard,
   resolveHotkeyPeekAction,
 } from "../core/geometry/board-proximity.js";
 import { projectCssPointToNormalized, round4 } from "../core/geometry/content-rect.js";
@@ -46,6 +51,7 @@ import type {
   MaskRole,
   NormalizedRect,
   PixelRect,
+  PlatformId,
   SolidColorVariant,
   UserSettings,
 } from "../core/types.js";
@@ -81,10 +87,11 @@ import {
 import { YouTubeProgressBarShield } from "../platforms/youtube/progress-bar.js";
 import { FocusMaskLayer } from "../ui/overlay/focus-mask.js";
 import { GuessEvalPicker } from "../ui/overlay/guess-picker.js";
-import { MaskLayer } from "../ui/overlay/mask-layer.js";
+import { isMaskSubsumedByBoardFocus, MaskLayer } from "../ui/overlay/mask-layer.js";
 import { PeekController } from "../ui/overlay/peek-controller.js";
 import { QuickTogglePill } from "../ui/overlay/quick-toggle.js";
 import {
+  type BoardPickCommitMeta,
   type SelectionCommit,
   type SelectionSaveScope,
   SelectionTool,
@@ -158,6 +165,8 @@ export class PlayerController {
   private activation: ActivationDecision;
   private storageNotice: string | null = null;
   private lastRenderedMasksSignature = "";
+  private presetMutationQueue: Promise<unknown> = Promise.resolve();
+  private recentLocalPresetSaves = new Map<string, string[]>();
 
   private navEpoch = 0;
   private pendingChannelLoad = false;
@@ -231,8 +240,8 @@ export class PlayerController {
       onCommit: (commit) => {
         void this.handleSelectionCommit(commit);
       },
-      onBoardCommit: (rect, scope) => {
-        void this.handleBoardPickCommit(rect, scope);
+      onBoardCommit: (rect, scope, meta) => {
+        void this.handleBoardPickCommit(rect, scope, meta);
       },
       onCancel: () => {
         this.host.setSelectionActive(false);
@@ -264,6 +273,7 @@ export class PlayerController {
         this.lastPeekedMaskIds = new Set(peeking);
         this.syncEffectiveMaskPeeking();
       },
+      isBoardFocusActive: () => this.focusMaskLayer.isActive(),
       onFocusPeekChange: (peeking) => {
         this.focusMaskLayer.setPeeking(peeking);
         this.syncBoardFocusContextOnMaskLayer();
@@ -303,6 +313,7 @@ export class PlayerController {
       masks: this.masks,
       getSettings: () => this.settings,
       isAutoDetectEffective: () => this.isAutoDetectEffective(),
+      isBoardDetectEffective: () => this.isBoardDetectEffective(),
       isSelectionActive: () => this.selectionTool.isActive(),
       isDegraded: () => this.frameSampler.isDegraded(),
       ensureCanvasProbeRun: () => this.ensureCanvasProbeRun(),
@@ -341,6 +352,7 @@ export class PlayerController {
         const nextSettings = normalizeUserSettings(changes[SETTINGS_STORAGE_KEY].newValue);
         if (JSON.stringify(nextSettings) !== JSON.stringify(this.settings)) {
           const prevAuto = this.isAutoDetectEffective();
+          const prevBoardDetect = this.isBoardDetectEffective();
           const prevAutoSetting = this.settings.autoDetectEnabled;
           const prevQuickEnabled = this.settings.quickToggleEnabled;
           const prevQuickScope = this.settings.quickToggleScope;
@@ -354,14 +366,22 @@ export class PlayerController {
           ) {
             this.quickToggleRevealed = false;
           }
-          this.applySettingsChange(prevAuto);
+          this.applySettingsChange(prevAuto, prevBoardDetect);
         }
       }
 
       if (!this.adapter.isEmbed && this.currentChannel) {
         const key = createChannelPresetKey(this.adapter.platform, this.currentChannel.channelId);
         if (changes[key]) {
-          this.masks.setChannelPreset(normalizeChannelPreset(changes[key].newValue));
+          const nextPreset = normalizeChannelPreset(changes[key].newValue);
+          const nextJson = JSON.stringify(nextPreset);
+          const currentJson = JSON.stringify(this.masks.getChannelPreset());
+          const matchedLocal = this.consumeMatchingLocalPresetSave(key, nextJson);
+          if (matchedLocal || nextJson === currentJson) {
+            return;
+          }
+          this.recentLocalPresetSaves.delete(key);
+          this.masks.setChannelPreset(nextPreset);
           this.cvSession.resetVerifiedManualTracker();
           this.recomputeActivation(true, "rescan");
         }
@@ -472,14 +492,24 @@ export class PlayerController {
         ? projectCssPointToNormalized(pointerHost.x, pointerHost.y, contentRect)
         : null;
 
-    const candidates = this.maskLayer.getMaskCandidates().map((entry) => ({
-      id: entry.mask.id,
-      role: entry.mask.role,
-      rect: entry.mask.rect,
-      boardSide: entry.mask.boardSide,
-      hovered: entry.hovered,
-      peeking: this.peekController.isMaskPeeking(entry.mask.id),
-    }));
+    const focusVisible = this.focusMaskLayer.isVisible();
+    const focusedBoardRect = focusVisible ? this.resolveEffectiveBoardRect() : null;
+    const hiddenFocusEvalIds = this.computeHiddenFocusEvalMaskIds(
+      focusedBoardRect,
+      videoAspectRatio,
+    );
+
+    const candidates = this.maskLayer
+      .getMaskCandidates()
+      .filter((entry) => !hiddenFocusEvalIds.has(entry.mask.id))
+      .map((entry) => ({
+        id: entry.mask.id,
+        role: entry.mask.role,
+        rect: entry.mask.rect,
+        boardSide: entry.mask.boardSide,
+        hovered: entry.hovered,
+        peeking: this.isMaskEffectivelyPeeking(entry.mask.id),
+      }));
 
     return resolveHotkeyPeekAction(candidates, pointerNorm, videoAspectRatio, {
       guessEvalEnabled: this.isGuessEvalEffective(),
@@ -488,40 +518,65 @@ export class PlayerController {
     });
   }
 
-  async handleBoardPickCommit(rect: NormalizedRect, scope: SelectionSaveScope): Promise<void> {
+  async handleBoardPickCommit(
+    rect: NormalizedRect,
+    scope: SelectionSaveScope,
+    meta?: BoardPickCommitMeta,
+  ): Promise<void> {
     this.selectionTool.stop();
     this.host.setSelectionActive(false);
     this.maskLayer.setSelectionModeActive(false);
     this.syncFocusSuppressed();
 
-    if (!this.adapter.isEmbed && scope === "channel" && this.currentChannel) {
-      this.masks.setSessionManualBoardRect(null);
-      const res = this.masks.buildPresetWithManualBoardRect(
-        this.adapter.platform,
-        this.currentChannel,
-        rect,
-      );
-      if (res.ok && res.nextPreset) {
-        const saved = await saveChannelPreset(res.nextPreset);
-        if (saved) {
-          this.masks.setChannelPreset(saved);
-          this.storageNotice = null;
+    const verificationMode = this.probeManualBoardVerification(
+      rect,
+      Boolean(meta?.fromDetectedBoard),
+    );
+    const epoch = this.navEpoch;
+    await this.enqueuePresetMutation(async () => {
+      if (epoch !== this.navEpoch) return;
+
+      if (!this.adapter.isEmbed && scope === "channel" && this.currentChannel) {
+        this.masks.setSessionManualBoardRect(null);
+        const res = this.masks.buildPresetWithManualBoardRect(
+          this.adapter.platform,
+          this.currentChannel,
+          rect,
+        );
+        if (res.ok && res.nextPreset) {
+          const saved = await this.persistChannelPresetSerialized(res.nextPreset);
+          if (epoch !== this.navEpoch) return;
+          if (saved) {
+            this.masks.setChannelPreset(saved);
+            this.storageNotice = null;
+          } else {
+            this.masks.setSessionManualBoardRect(rect);
+            this.storageNotice = "Sync storage full or busy. Saved board area for this video only.";
+            if (!this.settings.streamerMode && this.host.isMounted() && !this.inPip) {
+              this.toast.show(this.host.hostElement, this.storageNotice);
+            }
+          }
+        } else if (!res.ok) {
+          this.masks.setSessionManualBoardRect(rect);
+          this.storageNotice = res.error;
+          if (!this.settings.streamerMode && this.host.isMounted() && !this.inPip) {
+            this.toast.show(this.host.hostElement, res.error);
+          }
         } else {
           this.masks.setSessionManualBoardRect(rect);
-          this.storageNotice = "Sync storage full or busy. Saved board area for this video only.";
-          if (!this.settings.streamerMode && this.host.isMounted() && !this.inPip) {
-            this.toast.show(this.host.hostElement, this.storageNotice);
-          }
         }
       } else {
         this.masks.setSessionManualBoardRect(rect);
       }
-    } else {
-      this.masks.setSessionManualBoardRect(rect);
-    }
 
-    this.recomputeActivation(false, "auto");
-    this.syncFocusMaskLayer();
+      const effectiveManual = this.masks.getEffectiveManualBoardRect();
+      if (effectiveManual) {
+        this.cvSession.setManualBoardVerification(effectiveManual, verificationMode);
+      }
+
+      this.recomputeActivation(false, "auto");
+      this.syncFocusMaskLayer();
+    });
   }
 
   async handleSelectionCommit(commit: SelectionCommit): Promise<void> {
@@ -552,57 +607,63 @@ export class PlayerController {
     };
 
     const probe = this.probeManualMaskVerification(commit.role, commit.rect);
-    const existingCount = this.masks.getAllManualMasks().length;
-    const maskId = `m${existingCount + 1}_${Date.now().toString(36).slice(-4)}`;
-    const newMask = createMaskDefinition(maskId, commit.rect, this.settings, commit.role, {
-      style: commit.style,
-      solidVariant: commit.solidVariant,
-      verificationMode: probe.verificationMode,
-      boardSide: probe.boardSide,
-    });
-    if (!newMask) {
-      this.syncBoardFocusContextOnMaskLayer();
-      this.syncQuickTogglePill();
-      this.cvSession.syncLoopState();
-      return;
-    }
+    const epoch = this.navEpoch;
 
-    if (probe.verificationMode === "verified") {
-      this.cvSession.markManualMaskVerified(newMask.id);
-    }
+    await this.enqueuePresetMutation(async () => {
+      if (epoch !== this.navEpoch) return;
 
-    if (!this.adapter.isEmbed && commit.scope === "channel" && this.currentChannel) {
-      const built = this.masks.buildPresetWithAddedMask(
-        this.adapter.platform,
-        this.currentChannel,
-        newMask,
-      );
-      if (!built.ok) {
-        this.storageNotice = built.error;
-        if (!this.settings.streamerMode && this.host.isMounted() && !this.inPip) {
-          this.toast.show(this.host.hostElement, built.error);
-        }
+      const maskId = this.masks.allocateCompactMaskId();
+      const newMask = createMaskDefinition(maskId, commit.rect, this.settings, commit.role, {
+        style: commit.style,
+        solidVariant: commit.solidVariant,
+        verificationMode: probe.verificationMode,
+        boardSide: probe.boardSide,
+      });
+      if (!newMask) {
         this.syncBoardFocusContextOnMaskLayer();
         this.syncQuickTogglePill();
         this.cvSession.syncLoopState();
         return;
       }
-      const saved = await saveChannelPreset(built.preset);
-      if (saved) {
-        this.masks.setChannelPreset(saved);
-        this.storageNotice = null;
+
+      if (probe.verificationMode === "verified") {
+        this.cvSession.markManualMaskVerified(newMask.id);
+      }
+
+      if (!this.adapter.isEmbed && commit.scope === "channel" && this.currentChannel) {
+        const built = this.masks.buildPresetWithAddedMask(
+          this.adapter.platform,
+          this.currentChannel,
+          newMask,
+        );
+        if (!built.ok) {
+          this.storageNotice = built.error;
+          if (!this.settings.streamerMode && this.host.isMounted() && !this.inPip) {
+            this.toast.show(this.host.hostElement, built.error);
+          }
+          this.syncBoardFocusContextOnMaskLayer();
+          this.syncQuickTogglePill();
+          this.cvSession.syncLoopState();
+          return;
+        }
+        const saved = await this.persistChannelPresetSerialized(built.preset);
+        if (epoch !== this.navEpoch) return;
+        if (saved) {
+          this.masks.setChannelPreset(saved);
+          this.storageNotice = null;
+        } else {
+          this.masks.addSessionMask(newMask);
+          this.storageNotice = "Sync storage full or busy. Saved mask for this video only.";
+          if (!this.settings.streamerMode && this.host.isMounted() && !this.inPip) {
+            this.toast.show(this.host.hostElement, this.storageNotice);
+          }
+        }
       } else {
         this.masks.addSessionMask(newMask);
-        this.storageNotice = "Sync storage full or busy. Saved mask for this video only.";
-        if (!this.settings.streamerMode && this.host.isMounted() && !this.inPip) {
-          this.toast.show(this.host.hostElement, this.storageNotice);
-        }
       }
-    } else {
-      this.masks.addSessionMask(newMask);
-    }
 
-    this.recomputeActivation(true);
+      this.recomputeActivation(true);
+    });
   }
 
   async handlePopupMessage(message: PopupToContentMessage): Promise<ContentResponse> {
@@ -614,7 +675,7 @@ export class PlayerController {
       case "KB_RESCAN":
         if (
           this.activation.reason !== "tab_override_paused" &&
-          this.isAutoDetectEffective()
+          (this.isAutoDetectEffective() || this.isBoardDetectEffective())
         ) {
           this.cvSession.rescan();
         }
@@ -643,6 +704,7 @@ export class PlayerController {
           return { ok: false, error: "Channel rules require a recognized channel." };
         }
         const prevAutoEffective = this.isAutoDetectEffective();
+        const prevBoardDetectEffective = this.isBoardDetectEffective();
         const nextRules = updateChannelRules(
           this.settings.channelRules,
           this.adapter.platform,
@@ -652,13 +714,14 @@ export class PlayerController {
         // Clear any route-scoped session override so the chosen persistent rule takes effect immediately.
         this.tabOverride = null;
         this.settings = await saveSettings({ channelRules: nextRules });
-        this.applySettingsChange(prevAutoEffective);
+        this.applySettingsChange(prevAutoEffective, prevBoardDetectEffective);
         return { ok: true, status: this.buildStatus() };
       }
 
       case "KB_UPDATE_SETTINGS": {
         // Popup persists once via saveSettings(); apply in-memory here to avoid double storage.sync writes.
         const prevAutoEffective = this.isAutoDetectEffective();
+        const prevBoardDetectEffective = this.isBoardDetectEffective();
         const prevAutoSetting = this.settings.autoDetectEnabled;
         const prevQuickEnabled = this.settings.quickToggleEnabled;
         const prevQuickScope = this.settings.quickToggleScope;
@@ -673,7 +736,7 @@ export class PlayerController {
         ) {
           this.quickToggleRevealed = false;
         }
-        this.applySettingsChange(prevAutoEffective);
+        this.applySettingsChange(prevAutoEffective, prevBoardDetectEffective);
         return { ok: true, status: this.buildStatus() };
       }
 
@@ -701,6 +764,7 @@ export class PlayerController {
         }
         this.guessPicker.close();
         this.setPopupHoverHighlight(null);
+        this.resetQuickToggleRevealed();
         this.peekController.reset();
         this.host.setSelectionActive(true);
         this.maskLayer.setSelectionModeActive(true);
@@ -760,12 +824,13 @@ export class PlayerController {
 
       case "KB_SET_BOARD_FOCUS": {
         const prevAuto = this.isAutoDetectEffective();
+        const prevBoardDetect = this.isBoardDetectEffective();
         this.settings = await saveSettings({ boardFocusEnabled: Boolean(message.enabled) });
-        this.applySettingsChange(prevAuto);
+        this.applySettingsChange(prevAuto, prevBoardDetect);
         if (
           this.settings.boardFocusEnabled &&
           this.resolveEffectiveBoardRect() === null &&
-          this.isAutoDetectEffective()
+          (this.isAutoDetectEffective() || this.isBoardDetectEffective())
         ) {
           this.cvSession.rescan();
         }
@@ -789,6 +854,7 @@ export class PlayerController {
         }
 
         this.cvSession.stopTimers();
+        this.ensureCanvasProbeRun();
         const video = this.adapter.getVideoElement();
         if (video) {
           this.ensureMountedForVideo(video);
@@ -796,18 +862,30 @@ export class PlayerController {
         }
         this.guessPicker.close();
         this.setPopupHoverHighlight(null);
+        this.resetQuickToggleRevealed();
         this.peekController.reset();
         this.host.setSelectionActive(true);
         this.maskLayer.setSelectionModeActive(true);
         this.focusMaskLayer.setSuppressed(true);
         this.syncBoardFocusContextOnMaskLayer();
 
+        const canvasDegraded = this.frameSampler.isDegraded();
+        let detectedBoards: NormalizedRect[] = [];
+        if (!canvasDegraded) {
+          const activeVideo = this.videoObserver.getVideo() ?? video;
+          const frame = activeVideo ? this.captureCvVideoFrame(activeVideo) : null;
+          if (frame) {
+            detectedBoards = detectChessboards(frame).map((board) => board.rect);
+          }
+        }
+
         this.selectionTool.start({
           mode: "board",
           channelId: this.adapter.isEmbed ? null : (this.currentChannel?.channelId ?? null),
-          canvasDegraded: this.frameSampler.isDegraded(),
+          canvasDegraded,
           scope: message.scope,
           forceVideoScope: Boolean(this.adapter.isEmbed),
+          detectedBoards,
         });
         this.syncQuickTogglePill();
         return { ok: true };
@@ -889,6 +967,80 @@ export class PlayerController {
     }
   }
 
+  private enqueuePresetMutation<T>(fn: () => Promise<T>): Promise<T> {
+    const run = async (): Promise<T> => fn();
+    const task = this.presetMutationQueue.then(run, run);
+    this.presetMutationQueue = task.catch(() => {
+      // Keep queue healthy if an unexpected error occurs.
+    });
+    return task;
+  }
+
+  private recordLocalPresetSave(key: string, preset: ChannelPreset | null): void {
+    const normalized = preset ? normalizeChannelPreset(preset) : null;
+    const json = JSON.stringify(normalized);
+    const list = this.recentLocalPresetSaves.get(key) ?? [];
+    list.push(json);
+    if (list.length > 8) {
+      list.shift();
+    }
+    this.recentLocalPresetSaves.set(key, list);
+  }
+
+  private consumeMatchingLocalPresetSave(key: string, nextJson: string): boolean {
+    const list = this.recentLocalPresetSaves.get(key);
+    if (!list || list.length === 0) return false;
+    const idx = list.indexOf(nextJson);
+    if (idx === -1) return false;
+    list.splice(0, idx + 1);
+    if (list.length === 0) {
+      this.recentLocalPresetSaves.delete(key);
+    }
+    return true;
+  }
+
+  private async persistChannelPresetSerialized(
+    preset: ChannelPreset,
+  ): Promise<ChannelPreset | null> {
+    const normalized = normalizeChannelPreset(preset);
+    if (!normalized) return null;
+    const key = createChannelPresetKey(normalized.platform, normalized.channelId);
+    this.recordLocalPresetSave(key, normalized);
+    const saved = await saveChannelPreset(normalized);
+    if (!saved) {
+      this.consumeMatchingLocalPresetSave(key, JSON.stringify(normalized));
+      return null;
+    }
+    return saved;
+  }
+
+  private async deleteChannelPresetSerialized(
+    platform: PlatformId,
+    channelId: string,
+  ): Promise<boolean> {
+    const key = createChannelPresetKey(platform, channelId);
+    this.recordLocalPresetSave(key, null);
+    const removed = await deleteChannelPreset(platform, channelId);
+    if (!removed) {
+      this.consumeMatchingLocalPresetSave(key, "null");
+      return false;
+    }
+    return true;
+  }
+
+  private isMaskEffectivelyPeeking(maskId: string): boolean {
+    if (this.peekController.isMaskPeeking(maskId)) return true;
+    return this.quickToggleRevealed && this.getQuickToggleTargetIds().includes(maskId);
+  }
+
+  private resetQuickToggleRevealed(): void {
+    if (!this.quickToggleRevealed) return;
+    this.quickToggleRevealed = false;
+    this.syncEffectiveMaskPeeking();
+    this.syncFocusSuppressed();
+    this.syncBoardFocusContextOnMaskLayer();
+  }
+
   private handleQuickToggleClick(): void {
     if (!this.activation.active || this.settings.streamerMode || this.selectionTool.isActive()) {
       return;
@@ -932,13 +1084,65 @@ export class PlayerController {
     this.focusMaskLayer.setSuppressed(suppressed);
   }
 
+  private getCurrentVideoAspectRatio(): number {
+    const contentRect = this.videoObserver.getContentRect();
+    const video = this.videoObserver.getVideo() ?? this.adapter.getVideoElement();
+    if (video && video.videoWidth > 0 && video.videoHeight > 0) {
+      return video.videoWidth / video.videoHeight;
+    }
+    if (contentRect && contentRect.width > 0 && contentRect.height > 0) {
+      return contentRect.width / contentRect.height;
+    }
+    return 16 / 9;
+  }
+
+  private computeHiddenFocusEvalMaskIds(
+    focusedBoardRect: NormalizedRect | null,
+    videoAspectRatio = this.getCurrentVideoAspectRatio(),
+  ): Set<string> {
+    const hidden = new Set<string>();
+    if (!focusedBoardRect || !this.focusMaskLayer.isVisible()) {
+      return hidden;
+    }
+    const rendered = this.getRenderedMasks();
+    const evalMasks = rendered.filter((m) => m.role === "eval");
+    const totalEvalCount = evalMasks.length;
+
+    for (const mask of evalMasks) {
+      if (!isMaskSubsumedByBoardFocus(mask.rect, focusedBoardRect)) continue;
+      const maskBoardRect = this.cvSession.getEvalMaskBoardRect(mask.id);
+      const belongsToFocused = isEvalMaskBelongingToFocusedBoard(mask, focusedBoardRect, {
+        maskBoardRect,
+        videoAspectRatio,
+        totalEvalCount,
+      });
+      if (!belongsToFocused) {
+        hidden.add(mask.id);
+      }
+    }
+    return hidden;
+  }
+
   private syncBoardFocusContextOnMaskLayer(): void {
     const visible = this.focusMaskLayer.isVisible();
-    this.maskLayer.setBoardFocusContext(
-      visible,
-      visible ? this.resolveEffectiveBoardRect() : null,
-      this.settings.boardFocusStyle,
-    );
+    const focusedBoardRect = visible ? this.resolveEffectiveBoardRect() : null;
+    const hiddenEvalIds = this.computeHiddenFocusEvalMaskIds(focusedBoardRect);
+    this.maskLayer.setBoardFocusContext(visible, focusedBoardRect, hiddenEvalIds);
+    this.syncFocusEvalUnderlays();
+  }
+
+  private syncFocusEvalUnderlays(): void {
+    const quickRevealedIds =
+      this.quickToggleRevealed && this.settings.quickToggleScope !== "all"
+        ? new Set(this.getQuickToggleTargetIds())
+        : null;
+    const evalRects: NormalizedRect[] = [];
+    for (const mask of this.getRenderedMasks()) {
+      if (mask.role !== "eval") continue;
+      if (quickRevealedIds?.has(mask.id)) continue;
+      evalRects.push(mask.rect);
+    }
+    this.focusMaskLayer.setEvalUnderlayRects(evalRects);
   }
 
   private syncQuickTogglePill(): void {
@@ -950,6 +1154,10 @@ export class PlayerController {
         : scope === "auto"
           ? rendered.filter((m) => m.id.startsWith("auto:")).length
           : rendered.filter((m) => !m.id.startsWith("auto:")).length;
+
+    if (targetCount === 0 && this.quickToggleRevealed) {
+      this.resetQuickToggleRevealed();
+    }
 
     const activeMaskCssRects: PixelRect[] = [];
     for (const candidate of this.maskLayer.getMaskCandidates()) {
@@ -1052,6 +1260,22 @@ export class PlayerController {
     );
   }
 
+  private isBoardDetectEffective(): boolean {
+    const modeAllowsAuto =
+      this.settings.activationMode !== "manual_only" ||
+      this.activation.reason === "channel_rule_allow";
+    return (
+      this.activation.active &&
+      !this.activation.dormant &&
+      this.settings.boardFocusEnabled &&
+      modeAllowsAuto &&
+      !this.isExcluded &&
+      !this.inPip &&
+      !this.frameSampler.isDegraded() &&
+      this.currentVideoId !== null
+    );
+  }
+
   private captureCurrentVideoFrame(
     maxWidth = SNAP_FRAME_MAX_WIDTH,
     maxHeight = SNAP_FRAME_MAX_HEIGHT,
@@ -1075,7 +1299,10 @@ export class PlayerController {
     );
   }
 
-  private applySettingsChange(wasAutoDetectEffective = false): void {
+  private applySettingsChange(
+    wasAutoDetectEffective = false,
+    wasBoardDetectEffective = false,
+  ): void {
     this.maskLayer.setSettings(this.settings);
 
     if (this.settings.streamerMode) {
@@ -1097,20 +1324,29 @@ export class PlayerController {
             this.currentChannel.channelId,
           )
         : null;
-    const allowCv =
-      this.settings.autoDetectEnabled &&
+    const modeAllowsDetection =
       currentRule !== "block" &&
       (this.settings.activationMode !== "manual_only" || currentRule === "allow");
+    const allowEvalCv = this.settings.autoDetectEnabled && modeAllowsDetection;
+    const allowBoardCv = this.settings.boardFocusEnabled && modeAllowsDetection;
 
-    if (!allowCv) {
-      this.cvSession.stopTimers();
+    if (!allowEvalCv) {
       this.cvSession.resetAutoTracker();
       this.masks.clearAutoMasks();
     } else if (this.masks.getAutoMasks().length > 0) {
       this.masks.refreshAutoMaskStylesFromSettings(this.settings);
     }
 
-    const triggerCvWake = !wasAutoDetectEffective && allowCv;
+    if (!allowBoardCv) {
+      this.cvSession.resetStandaloneBoardTracker();
+    }
+
+    if (!allowEvalCv && !allowBoardCv) {
+      this.cvSession.stopTimers();
+    }
+
+    const triggerCvWake =
+      (!wasAutoDetectEffective && allowEvalCv) || (!wasBoardDetectEffective && allowBoardCv);
     this.recomputeActivation(true, triggerCvWake ? "wake" : "auto");
     this.syncEffectiveMaskPeeking();
     this.syncFocusMaskLayer();
@@ -1387,6 +1623,7 @@ export class PlayerController {
     this.tabOverride = null;
     this.pendingChannelLoad = false;
     this.storageNotice = null;
+    this.recentLocalPresetSaves.clear();
     this.masks.resetRouteState();
     this.cvSession.resetRouteState();
     this.lastRenderedMasksSignature = "";
@@ -1582,9 +1819,17 @@ export class PlayerController {
   }
 
   private resolveEffectiveBoardRect(): NormalizedRect | null {
-    const autoBoard = this.cvSession.getPrimaryBoardRect();
-    if (autoBoard) return autoBoard;
-    return this.masks.getEffectiveManualBoardRect();
+    const manualBoard = this.masks.getEffectiveManualBoardRect();
+    if (manualBoard) {
+      if (
+        (this.isAutoDetectEffective() || this.isBoardDetectEffective()) &&
+        !this.cvSession.isManualBoardVisible(manualBoard)
+      ) {
+        return null;
+      }
+      return manualBoard;
+    }
+    return this.cvSession.getPrimaryBoardRect();
   }
 
   private syncFocusMaskLayer(): void {
@@ -1603,6 +1848,7 @@ export class PlayerController {
     });
     this.focusMaskLayer.updateContentRect(this.videoObserver.getContentRect());
     this.focusMaskLayer.setBoardRect(effectiveBoardRect);
+    this.syncFocusEvalUnderlays();
     this.syncFocusSuppressed();
     this.syncBoardFocusContextOnMaskLayer();
     this.syncQuickTogglePill();
@@ -1680,15 +1926,26 @@ export class PlayerController {
 
   private handleMaskClick(mask: MaskDefinition, cssRect: PixelRect | null): void {
     if (!this.activation.active || this.settings.streamerMode) return;
+    if (this.quickToggleRevealed && this.getQuickToggleTargetIds().includes(mask.id)) {
+      return;
+    }
+    if (
+      this.focusMaskLayer.isVisible() &&
+      this.computeHiddenFocusEvalMaskIds(this.resolveEffectiveBoardRect()).has(mask.id)
+    ) {
+      return;
+    }
 
     if (
       this.isGuessEvalEffective() &&
       mask.role === "eval" &&
-      !this.peekController.isMaskPeeking(mask.id)
+      !this.isMaskEffectivelyPeeking(mask.id)
     ) {
       this.host.setElevated(true);
       this.maskLayer.setGuessHighlight(mask.id);
-      this.guessPicker.open(mask.id, cssRect ?? this.maskLayer.getMaskCssRect(mask.id));
+      this.guessPicker.open(mask.id, cssRect ?? this.maskLayer.getMaskCssRect(mask.id), {
+        contentRect: this.videoObserver.getContentRect(),
+      });
       return;
     }
 
@@ -1699,6 +1956,14 @@ export class PlayerController {
 
   private handleMaskHoverChange(mask: MaskDefinition, hovering: boolean): void {
     if (!this.activation.active || this.settings.streamerMode) {
+      this.peekController.setHoveringMask(mask.id, false);
+      return;
+    }
+    if (
+      hovering &&
+      this.focusMaskLayer.isVisible() &&
+      this.computeHiddenFocusEvalMaskIds(this.resolveEffectiveBoardRect()).has(mask.id)
+    ) {
       this.peekController.setHoveringMask(mask.id, false);
       return;
     }
@@ -1721,7 +1986,10 @@ export class PlayerController {
     const pointerHost = this.maskLayer.getLastPointerInHost();
     this.host.setElevated(true);
     this.maskLayer.setGuessHighlight(maskId);
-    this.guessPicker.open(maskId, cssRect, { anchorPoint: pointerHost });
+    this.guessPicker.open(maskId, cssRect, {
+      anchorPoint: pointerHost,
+      contentRect: this.videoObserver.getContentRect(),
+    });
   }
 
   private handleGuessPick(maskId: string, guess: EvalSymbol): void {
@@ -1752,6 +2020,7 @@ export class PlayerController {
   private handleGeometryChange(contentRect: PixelRect | null): void {
     this.maskLayer.updateContentRect(contentRect);
     this.focusMaskLayer.updateContentRect(contentRect);
+    this.selectionTool.updateLayout();
     this.syncBoardFocusContextOnMaskLayer();
     this.syncQuickTogglePill();
 
@@ -1872,6 +2141,24 @@ export class PlayerController {
     this.toast.show(this.host.hostElement, `Eval hidden. Hold ${keyLabel} or click to peek.`);
   }
 
+  private probeManualBoardVerification(
+    rect: NormalizedRect,
+    fromDetectedBoard: boolean,
+  ): "verified" | "static" {
+    if (fromDetectedBoard) {
+      return "verified";
+    }
+    if (this.frameSampler.isDegraded()) {
+      return "static";
+    }
+    const video = this.videoObserver.getVideo() ?? this.adapter.getVideoElement();
+    const frame = video ? this.captureCvVideoFrame(video) : null;
+    if (!frame) {
+      return "static";
+    }
+    return verifyChessboardAtOrInsideRoi(frame, rect) !== null ? "verified" : "static";
+  }
+
   /**
    * Test a manually drawn eval mask once on the current frame:
    * - Verifies cleanly -> default to "verified" (camera-cut fade-out automatically).
@@ -1936,30 +2223,40 @@ export class PlayerController {
       return true;
     }
 
-    if (!this.adapter.isEmbed && this.currentChannel) {
-      const result = this.masks.buildPresetWithUpdatedMask(
-        maskId,
-        (existing) => this.resolveMaskUpdatePatch(existing, patch),
-        this.settings.defaultSolidVariant,
-      );
-      if (!result.changed || !result.nextPreset) return false;
+    const epoch = this.navEpoch;
+    return this.enqueuePresetMutation(async () => {
+      if (epoch !== this.navEpoch) return false;
+      if (!this.adapter.isEmbed && this.currentChannel) {
+        const result = this.masks.buildPresetWithUpdatedMask(
+          maskId,
+          (existing) => this.resolveMaskUpdatePatch(existing, patch),
+          this.settings.defaultSolidVariant,
+        );
+        if (!result.changed || !result.nextPreset) {
+          if (result.error) {
+            this.storageNotice = result.error;
+          }
+          return false;
+        }
 
-      if (result.shouldMarkVerified) {
-        this.cvSession.markManualMaskVerified(maskId);
+        if (result.shouldMarkVerified) {
+          this.cvSession.markManualMaskVerified(maskId);
+        }
+
+        const saved = await this.persistChannelPresetSerialized(result.nextPreset);
+        if (epoch !== this.navEpoch) return false;
+        if (saved) {
+          this.masks.setChannelPreset(saved);
+          this.storageNotice = null;
+        } else {
+          this.storageNotice = "Sync storage full or busy. Could not save mask changes.";
+        }
+        this.recomputeActivation(true, result.rescanRecommended ? "rescan" : "auto");
+        return true;
       }
 
-      const saved = await saveChannelPreset(result.nextPreset);
-      if (saved) {
-        this.masks.setChannelPreset(saved);
-        this.storageNotice = null;
-      } else {
-        this.storageNotice = "Sync storage full or busy. Could not save mask changes.";
-      }
-      this.recomputeActivation(true, result.rescanRecommended ? "rescan" : "auto");
-      return true;
-    }
-
-    return false;
+      return false;
+    });
   }
 
   private resolveMaskUpdatePatch(
@@ -2003,219 +2300,281 @@ export class PlayerController {
   }
 
   private async handleDeleteMask(maskId: string, scope: "channel" | "session"): Promise<void> {
-    let deleted = false;
-    if (scope === "session") {
-      deleted = this.masks.deleteSessionMask(maskId);
-    } else if (!this.adapter.isEmbed && this.currentChannel) {
-      const result = this.masks.buildPresetAfterDeleteMask(maskId);
-      if (result.found) {
-        deleted = true;
-        if (result.shouldDeletePreset) {
-          const removed = await deleteChannelPreset(
-            this.adapter.platform,
-            this.currentChannel.channelId,
-          );
-          if (removed) {
-            this.masks.setChannelPreset(null);
-            this.storageNotice = null;
-          } else {
-            this.storageNotice = "Sync storage busy. Could not delete channel preset.";
-          }
-        } else if (result.nextPreset) {
-          const saved = await saveChannelPreset(result.nextPreset);
-          if (saved) {
-            this.masks.setChannelPreset(saved);
-            this.storageNotice = null;
-          } else {
-            this.storageNotice = "Sync storage full or busy. Could not update channel preset.";
+    const epoch = this.navEpoch;
+    await this.enqueuePresetMutation(async () => {
+      if (epoch !== this.navEpoch) return;
+      let deleted = false;
+      if (scope === "session") {
+        deleted = this.masks.deleteSessionMask(maskId);
+      } else if (!this.adapter.isEmbed && this.currentChannel) {
+        const result = this.masks.buildPresetAfterDeleteMask(maskId);
+        if (result.found) {
+          deleted = true;
+          if (result.shouldDeletePreset) {
+            const removed = await this.deleteChannelPresetSerialized(
+              this.adapter.platform,
+              this.currentChannel.channelId,
+            );
+            if (epoch !== this.navEpoch) return;
+            if (removed) {
+              this.masks.setChannelPreset(null);
+              this.storageNotice = null;
+            } else {
+              this.storageNotice = "Sync storage busy. Could not delete channel preset.";
+            }
+          } else if (result.nextPreset) {
+            const saved = await this.persistChannelPresetSerialized(result.nextPreset);
+            if (epoch !== this.navEpoch) return;
+            if (saved) {
+              this.masks.setChannelPreset(saved);
+              this.storageNotice = null;
+            } else {
+              this.storageNotice = "Sync storage full or busy. Could not update channel preset.";
+            }
           }
         }
       }
-    }
 
-    this.recomputeActivation(false, deleted ? "rescan" : "auto");
+      this.recomputeActivation(false, deleted ? "rescan" : "auto");
+    });
   }
 
   private async handleSwitchLayout(variantId: string): Promise<ContentResponse> {
-    if (this.adapter.isEmbed || !this.currentChannel) {
-      return { ok: false, error: "Layouts require a recognized channel." };
-    }
-    const res = this.masks.buildPresetWithSwitchedLayout(variantId);
-    if (!res.ok) {
-      return { ok: false, error: res.error };
-    }
-    if (res.changed) {
-      const saved = await saveChannelPreset(res.preset);
-      if (!saved) {
-        this.storageNotice = "Sync storage full or busy. Could not switch layout.";
-        return { ok: false, error: this.storageNotice };
+    const epoch = this.navEpoch;
+    return this.enqueuePresetMutation(async () => {
+      if (epoch !== this.navEpoch || this.adapter.isEmbed || !this.currentChannel) {
+        return { ok: false, error: "Layouts require a recognized channel." };
       }
-      this.masks.setChannelPreset(saved);
-      this.storageNotice = null;
-      this.cvSession.resetVerifiedManualTracker();
-      this.recomputeActivation(true, "rescan");
-      this.syncFocusMaskLayer();
-    }
-    return { ok: true, status: this.buildStatus() };
+      const res = this.masks.buildPresetWithSwitchedLayout(variantId);
+      if (!res.ok) {
+        return { ok: false, error: res.error };
+      }
+      if (res.changed) {
+        const saved = await this.persistChannelPresetSerialized(res.preset);
+        if (epoch !== this.navEpoch) {
+          return { ok: true, status: this.buildStatus() };
+        }
+        if (!saved) {
+          this.storageNotice = "Sync storage full or busy. Could not switch layout.";
+          return { ok: false, error: this.storageNotice };
+        }
+        this.masks.setChannelPreset(saved);
+        this.storageNotice = null;
+        this.resetQuickToggleRevealed();
+        this.cvSession.resetVerifiedManualTracker();
+        this.cvSession.clearManualBoardVerification();
+        this.recomputeActivation(true, "rescan");
+        this.syncFocusMaskLayer();
+      }
+      return { ok: true, status: this.buildStatus() };
+    });
   }
 
   private async handleCreateLayout(name: string): Promise<ContentResponse> {
-    if (this.adapter.isEmbed || !this.currentChannel) {
-      return { ok: false, error: "Layouts require a recognized channel." };
-    }
-    const res = this.masks.buildPresetWithCreatedLayout(
-      this.adapter.platform,
-      this.currentChannel,
-      name,
-    );
-    if (!res.ok) {
-      return { ok: false, error: res.error };
-    }
-    const saved = await saveChannelPreset(res.preset);
-    if (!saved) {
-      this.storageNotice = "Sync storage full or busy. Could not create layout.";
-      return { ok: false, error: this.storageNotice };
-    }
-    this.masks.setChannelPreset(saved);
-    this.storageNotice = null;
-    this.cvSession.resetVerifiedManualTracker();
-    this.recomputeActivation(true, "rescan");
-    this.syncFocusMaskLayer();
-    return { ok: true, status: this.buildStatus() };
-  }
-
-  private async handleRenameLayout(variantId: string, name: string): Promise<ContentResponse> {
-    if (this.adapter.isEmbed || !this.currentChannel) {
-      return { ok: false, error: "Layouts require a recognized channel." };
-    }
-    const res = this.masks.buildPresetWithRenamedLayout(variantId, name);
-    if (!res.ok) {
-      return { ok: false, error: res.error };
-    }
-    const saved = await saveChannelPreset(res.preset);
-    if (!saved) {
-      this.storageNotice = "Sync storage full or busy. Could not rename layout.";
-      return { ok: false, error: this.storageNotice };
-    }
-    this.masks.setChannelPreset(saved);
-    this.storageNotice = null;
-    return { ok: true, status: this.buildStatus() };
-  }
-
-  private async handleDeleteLayout(variantId: string): Promise<ContentResponse> {
-    if (this.adapter.isEmbed || !this.currentChannel) {
-      return { ok: false, error: "Layouts require a recognized channel." };
-    }
-    const res = this.masks.buildPresetAfterDeleteLayout(variantId);
-    if (!res.ok) {
-      return { ok: false, error: res.error };
-    }
-    if (res.shouldDeletePreset) {
-      const removed = await deleteChannelPreset(
-        this.adapter.platform,
-        this.currentChannel.channelId,
-      );
-      if (!removed) {
-        this.storageNotice = "Sync storage busy. Could not delete layout.";
-        return { ok: false, error: this.storageNotice };
+    const epoch = this.navEpoch;
+    return this.enqueuePresetMutation(async () => {
+      if (epoch !== this.navEpoch || this.adapter.isEmbed || !this.currentChannel) {
+        return { ok: false, error: "Layouts require a recognized channel." };
       }
-      this.masks.setChannelPreset(null);
-      this.storageNotice = null;
-    } else if (res.nextPreset) {
-      const saved = await saveChannelPreset(res.nextPreset);
+      const res = this.masks.buildPresetWithCreatedLayout(
+        this.adapter.platform,
+        this.currentChannel,
+        name,
+      );
+      if (!res.ok) {
+        return { ok: false, error: res.error };
+      }
+      const saved = await this.persistChannelPresetSerialized(res.preset);
+      if (epoch !== this.navEpoch) {
+        return { ok: true, status: this.buildStatus() };
+      }
       if (!saved) {
-        this.storageNotice = "Sync storage full or busy. Could not delete layout.";
+        this.storageNotice = "Sync storage full or busy. Could not create layout.";
         return { ok: false, error: this.storageNotice };
       }
       this.masks.setChannelPreset(saved);
       this.storageNotice = null;
-    }
-    this.cvSession.resetVerifiedManualTracker();
-    this.recomputeActivation(true, "rescan");
-    this.syncFocusMaskLayer();
-    return { ok: true, status: this.buildStatus() };
+      this.resetQuickToggleRevealed();
+      this.cvSession.resetVerifiedManualTracker();
+      this.recomputeActivation(true, "rescan");
+      this.syncFocusMaskLayer();
+      return { ok: true, status: this.buildStatus() };
+    });
+  }
+
+  private async handleRenameLayout(variantId: string, name: string): Promise<ContentResponse> {
+    const epoch = this.navEpoch;
+    return this.enqueuePresetMutation(async () => {
+      if (epoch !== this.navEpoch || this.adapter.isEmbed || !this.currentChannel) {
+        return { ok: false, error: "Layouts require a recognized channel." };
+      }
+      const res = this.masks.buildPresetWithRenamedLayout(variantId, name);
+      if (!res.ok) {
+        return { ok: false, error: res.error };
+      }
+      const saved = await this.persistChannelPresetSerialized(res.preset);
+      if (epoch !== this.navEpoch) {
+        return { ok: true, status: this.buildStatus() };
+      }
+      if (!saved) {
+        this.storageNotice = "Sync storage full or busy. Could not rename layout.";
+        return { ok: false, error: this.storageNotice };
+      }
+      this.masks.setChannelPreset(saved);
+      this.storageNotice = null;
+      return { ok: true, status: this.buildStatus() };
+    });
+  }
+
+  private async handleDeleteLayout(variantId: string): Promise<ContentResponse> {
+    const epoch = this.navEpoch;
+    return this.enqueuePresetMutation(async () => {
+      if (epoch !== this.navEpoch || this.adapter.isEmbed || !this.currentChannel) {
+        return { ok: false, error: "Layouts require a recognized channel." };
+      }
+      const res = this.masks.buildPresetAfterDeleteLayout(variantId);
+      if (!res.ok) {
+        return { ok: false, error: res.error };
+      }
+      if (res.shouldDeletePreset) {
+        const removed = await this.deleteChannelPresetSerialized(
+          this.adapter.platform,
+          this.currentChannel.channelId,
+        );
+        if (epoch !== this.navEpoch) {
+          return { ok: true, status: this.buildStatus() };
+        }
+        if (!removed) {
+          this.storageNotice = "Sync storage busy. Could not delete layout.";
+          return { ok: false, error: this.storageNotice };
+        }
+        this.masks.setChannelPreset(null);
+        this.storageNotice = null;
+      } else if (res.nextPreset) {
+        const saved = await this.persistChannelPresetSerialized(res.nextPreset);
+        if (epoch !== this.navEpoch) {
+          return { ok: true, status: this.buildStatus() };
+        }
+        if (!saved) {
+          this.storageNotice = "Sync storage full or busy. Could not delete layout.";
+          return { ok: false, error: this.storageNotice };
+        }
+        this.masks.setChannelPreset(saved);
+        this.storageNotice = null;
+      }
+      this.resetQuickToggleRevealed();
+      this.cvSession.resetVerifiedManualTracker();
+      this.cvSession.clearManualBoardVerification();
+      this.recomputeActivation(true, "rescan");
+      this.syncFocusMaskLayer();
+      return { ok: true, status: this.buildStatus() };
+    });
   }
 
   private async handleClearBoardRect(): Promise<ContentResponse> {
-    this.masks.setSessionManualBoardRect(null);
+    const epoch = this.navEpoch;
+    return this.enqueuePresetMutation(async () => {
+      if (epoch !== this.navEpoch) {
+        return { ok: true, status: this.buildStatus() };
+      }
+      this.masks.setSessionManualBoardRect(null);
+      this.cvSession.clearManualBoardVerification();
 
-    if (
-      !this.adapter.isEmbed &&
-      this.currentChannel &&
-      this.masks.getActiveVariant()?.manualBoardRect
-    ) {
-      const res = this.masks.buildPresetWithManualBoardRect(
-        this.adapter.platform,
-        this.currentChannel,
-        null,
-      );
-      if (res.ok) {
-        if (res.shouldDeletePreset) {
-          const removed = await deleteChannelPreset(
+      if (
+        !this.adapter.isEmbed &&
+        this.currentChannel &&
+        this.masks.getActiveVariant()?.manualBoardRect
+      ) {
+        const res = this.masks.buildPresetWithManualBoardRect(
+          this.adapter.platform,
+          this.currentChannel,
+          null,
+        );
+        if (res.ok) {
+          if (res.shouldDeletePreset) {
+            const removed = await this.deleteChannelPresetSerialized(
+              this.adapter.platform,
+              this.currentChannel.channelId,
+            );
+            if (epoch !== this.navEpoch) {
+              return { ok: true, status: this.buildStatus() };
+            }
+            if (removed) {
+              this.masks.setChannelPreset(null);
+              this.storageNotice = null;
+            } else {
+              this.storageNotice = "Sync storage busy. Could not clear channel board area.";
+            }
+          } else if (res.nextPreset) {
+            const saved = await this.persistChannelPresetSerialized(res.nextPreset);
+            if (epoch !== this.navEpoch) {
+              return { ok: true, status: this.buildStatus() };
+            }
+            if (saved) {
+              this.masks.setChannelPreset(saved);
+              this.storageNotice = null;
+            } else {
+              this.storageNotice = "Sync storage full or busy. Could not clear channel board area.";
+            }
+          }
+        }
+      }
+
+      const shouldRescan =
+        this.resolveEffectiveBoardRect() === null && this.isBoardDetectEffective();
+      this.recomputeActivation(false, shouldRescan ? "rescan" : "auto");
+      this.syncFocusMaskLayer();
+      return { ok: true, status: this.buildStatus() };
+    });
+  }
+
+  private async handleClearMasks(): Promise<number> {
+    const epoch = this.navEpoch;
+    return this.enqueuePresetMutation(async () => {
+      if (epoch !== this.navEpoch) return 0;
+      const clearRes = this.masks.buildPresetAfterClearActiveMasks();
+      if (clearRes.clearedCount === 0) {
+        this.resetQuickToggleRevealed();
+        this.syncQuickTogglePill();
+        return 0;
+      }
+
+      if (!this.adapter.isEmbed && this.currentChannel) {
+        if (clearRes.shouldDeletePreset) {
+          const deleted = await this.deleteChannelPresetSerialized(
             this.adapter.platform,
             this.currentChannel.channelId,
           );
-          if (removed) {
+          if (epoch !== this.navEpoch) return clearRes.clearedCount;
+          if (deleted) {
             this.masks.setChannelPreset(null);
             this.storageNotice = null;
           } else {
-            this.storageNotice = "Sync storage busy. Could not clear channel board area.";
+            this.masks.setChannelPreset(null);
+            this.storageNotice = "Sync storage busy. Cleared manual masks for this session.";
           }
-        } else if (res.nextPreset) {
-          const saved = await saveChannelPreset(res.nextPreset);
+        } else if (clearRes.nextPreset) {
+          const saved = await this.persistChannelPresetSerialized(clearRes.nextPreset);
+          if (epoch !== this.navEpoch) return clearRes.clearedCount;
           if (saved) {
             this.masks.setChannelPreset(saved);
             this.storageNotice = null;
           } else {
-            this.storageNotice = "Sync storage full or busy. Could not clear channel board area.";
+            this.masks.setChannelPreset(clearRes.nextPreset);
+            this.storageNotice = "Sync storage busy. Cleared active layout masks for this session.";
           }
         }
       }
-    }
 
-    this.recomputeActivation(false, "auto");
-    this.syncFocusMaskLayer();
-    return { ok: true, status: this.buildStatus() };
-  }
+      this.resetQuickToggleRevealed();
+      this.cvSession.resetVerifiedManualTracker();
 
-  private async handleClearMasks(): Promise<number> {
-    const clearRes = this.masks.buildPresetAfterClearActiveMasks();
-    if (clearRes.clearedCount === 0) {
-      return 0;
-    }
-
-    if (!this.adapter.isEmbed && this.currentChannel) {
-      if (clearRes.shouldDeletePreset) {
-        const deleted = await deleteChannelPreset(
-          this.adapter.platform,
-          this.currentChannel.channelId,
-        );
-        if (deleted) {
-          this.masks.setChannelPreset(null);
-          this.storageNotice = null;
-        } else {
-          this.masks.setChannelPreset(null);
-          this.storageNotice = "Sync storage busy. Cleared manual masks for this session.";
-        }
-      } else if (clearRes.nextPreset) {
-        const saved = await saveChannelPreset(clearRes.nextPreset);
-        if (saved) {
-          this.masks.setChannelPreset(saved);
-          this.storageNotice = null;
-        } else {
-          this.masks.setChannelPreset(clearRes.nextPreset);
-          this.storageNotice = "Sync storage busy. Cleared active layout masks for this session.";
-        }
-      }
-    }
-
-    this.cvSession.resetVerifiedManualTracker();
-
-    // Recompute activation and trigger an immediate rescan so any previously blocked
-    // AUTO masks re-attach cleanly even when the video is paused.
-    this.recomputeActivation(false, "rescan");
-    this.syncFocusMaskLayer();
-    return clearRes.clearedCount;
+      // Recompute activation and trigger an immediate rescan so any previously blocked
+      // AUTO masks re-attach cleanly even when the video is paused.
+      this.recomputeActivation(false, "rescan");
+      this.syncFocusMaskLayer();
+      return clearRes.clearedCount;
+    });
   }
 
   private buildStatus(): PageStatus {

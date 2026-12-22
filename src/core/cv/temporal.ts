@@ -7,13 +7,17 @@
 
 import { clamp, normalizeRect } from "../geometry/content-rect.js";
 import type { NormalizedRect } from "../types.js";
-import type { BoardSide } from "./chessboard.js";
+import type { BoardSide, ChessboardDetection } from "./chessboard.js";
 import {
   areEvalBarsHorizontallyProximate,
+  areSameBoardRects,
   computeRectIou,
   type EvalBarDetection,
   type EvalBarKind,
 } from "./eval-detector.js";
+
+const DEFAULT_SAME_LAYOUT_RELOCK_IOU = 0.85;
+const MAX_REMEMBERED_LAYOUT_BOARDS = 6;
 
 /** High-level lifecycle phase of the temporal tracker. */
 export type TemporalTrackerPhase = "searching" | "candidate" | "locked" | "hidden";
@@ -52,6 +56,8 @@ export interface TemporalTrackerOptions {
   matchIouThreshold?: number;
   /** Normalized coordinate deadband below which 1 px quantization flicker stays frozen while locked (default 0.0015). */
   jitterDeadbandNorm?: number;
+  /** Minimum board IoU against a previously locked board layout on the current video for 1-tick fast re-lock (default 0.85). */
+  sameLayoutRelockIou?: number;
 }
 
 /** Detection input accepted by `TemporalEvalTracker.update()`. */
@@ -213,6 +219,40 @@ function rectsConflictInProximity(a: NormalizedRect, b: NormalizedRect): boolean
   return computeRectIou(a, b) > 0.20 || areEvalBarsHorizontallyProximate(a, b);
 }
 
+function shareSameBoard(
+  boardA: NormalizedRect | undefined,
+  boardB: NormalizedRect | undefined,
+): boolean {
+  return Boolean(boardA && boardB && areSameBoardRects(boardA, boardB));
+}
+
+function evalEntriesConflict(
+  rectA: NormalizedRect,
+  boardA: NormalizedRect | undefined,
+  rectB: NormalizedRect,
+  boardB: NormalizedRect | undefined,
+): boolean {
+  return rectsConflictInProximity(rectA, rectB) || shareSameBoard(boardA, boardB);
+}
+
+function upsertRememberedBoard(
+  list: NormalizedRect[],
+  rect: NormalizedRect,
+  iouThreshold: number,
+): void {
+  const norm = normalizeRect(rect);
+  if (!norm) return;
+  const idx = list.findIndex((prev) => computeRectIou(prev, norm) >= iouThreshold);
+  if (idx >= 0) {
+    list[idx] = norm;
+    return;
+  }
+  list.push(norm);
+  if (list.length > MAX_REMEMBERED_LAYOUT_BOARDS) {
+    list.shift();
+  }
+}
+
 function isSpatialMatch(
   trackRect: NormalizedRect,
   detRect: NormalizedRect,
@@ -254,8 +294,10 @@ export class TemporalEvalTracker {
   private readonly rememberHiddenTicks: number;
   private readonly matchIouThreshold: number;
   private readonly jitterDeadbandNorm: number;
+  private readonly sameLayoutRelockIou: number;
 
   private tracks: InternalTrack[] = [];
+  private rememberedBoardRects: NormalizedRect[] = [];
   private tickCount = 0;
   private nextTrackId = 1;
 
@@ -266,12 +308,23 @@ export class TemporalEvalTracker {
     this.rememberHiddenTicks = Math.max(1, Math.round(options?.rememberHiddenTicks ?? 90));
     this.matchIouThreshold = clamp(options?.matchIouThreshold ?? 0.45, 0.1, 0.95);
     this.jitterDeadbandNorm = clamp(options?.jitterDeadbandNorm ?? 0.0015, 0, 0.01);
+    this.sameLayoutRelockIou = clamp(
+      options?.sameLayoutRelockIou ?? DEFAULT_SAME_LAYOUT_RELOCK_IOU,
+      0.5,
+      0.99,
+    );
   }
 
   /** Reset all tracks and counters (e.g. on SPA navigation or new video load). */
   reset(): void {
     this.tracks = [];
+    this.rememberedBoardRects = [];
     this.tickCount = 0;
+  }
+
+  /** Remember a previously locked board layout position on the current video for 1-tick fast re-lock. */
+  rememberLockedBoard(rect: NormalizedRect): void {
+    upsertRememberedBoard(this.rememberedBoardRects, rect, this.sameLayoutRelockIou);
   }
 
   /** Advance the temporal tracker by one sampled video tick. */
@@ -323,6 +376,7 @@ export class TemporalEvalTracker {
           track.boardRect = track.boardRect
             ? snapRectWithDeadband(track.boardRect, nextBoardRect, this.jitterDeadbandNorm)
             : nextBoardRect;
+          this.rememberLockedBoard(track.boardRect);
         } else {
           track.boardRect = undefined;
         }
@@ -337,6 +391,9 @@ export class TemporalEvalTracker {
           track.hiddenTicks = 0;
           track.relockHits = 0;
           track.lockedTicks += 1;
+          if (track.boardRect) {
+            this.rememberLockedBoard(track.boardRect);
+          }
         }
       } else {
         // Candidate track accumulating consecutive confirmations: snap directly to latest box.
@@ -346,6 +403,9 @@ export class TemporalEvalTracker {
         if (immediateLock || det.trusted || track.hits >= this.lockTicks) {
           track.state = "locked";
           track.lockedTicks = 1;
+          if (track.boardRect) {
+            this.rememberLockedBoard(track.boardRect);
+          }
         }
       }
     };
@@ -355,21 +415,25 @@ export class TemporalEvalTracker {
       matchTrackAgainstDetections(track);
     }
 
-    // Suppress any remaining detection inside the proximity zone of an already-matched locked track.
+    // Suppress any remaining detection inside the proximity zone OR sharing the same board
+    // as an already-matched locked track (enforces strict 0-1 eval bar per board across ticks).
     for (let i = 0; i < detections.length; i++) {
       if (usedDet[i]) continue;
-      const detRect = detections[i]!.rect;
+      const det = detections[i]!;
+      const detBoardRect = sanitizeBoardRect(det.boardRect);
       if (
         lockedTracks.some(
-          (t) => matchedTrackIds.has(t.id) && rectsConflictInProximity(detRect, t.rect),
+          (t) =>
+            matchedTrackIds.has(t.id) &&
+            evalEntriesConflict(det.rect, detBoardRect, t.rect, t.boardRect),
         )
       ) {
         usedDet[i] = 1;
       }
     }
 
-    // 2. Deduplicate remaining unmatched detections by priority so weaker adjacent slits never
-    //    compete with or lock ahead of a stronger real eval bar in the same tick.
+    // 2. Deduplicate remaining unmatched detections by priority so weaker adjacent slits or
+    //    opposite-side candidates on the same board never compete with a stronger real eval bar.
     const remainingIndices: number[] = [];
     for (let i = 0; i < detections.length; i++) {
       if (!usedDet[i]) remainingIndices.push(i);
@@ -377,13 +441,18 @@ export class TemporalEvalTracker {
     remainingIndices.sort(
       (a, b) => detectionPriorityScore(detections[b]!) - detectionPriorityScore(detections[a]!),
     );
-    const keptRemainingRects: NormalizedRect[] = [];
+    const keptRemaining: Array<{ rect: NormalizedRect; boardRect?: NormalizedRect }> = [];
     for (const idx of remainingIndices) {
-      const detRect = detections[idx]!.rect;
-      if (keptRemainingRects.some((keptRect) => rectsConflictInProximity(detRect, keptRect))) {
+      const det = detections[idx]!;
+      const detBoardRect = sanitizeBoardRect(det.boardRect);
+      if (
+        keptRemaining.some((kept) =>
+          evalEntriesConflict(det.rect, detBoardRect, kept.rect, kept.boardRect),
+        )
+      ) {
         usedDet[idx] = 1;
       } else {
-        keptRemainingRects.push(detRect);
+        keptRemaining.push({ rect: det.rect, boardRect: detBoardRect });
       }
     }
 
@@ -391,7 +460,9 @@ export class TemporalEvalTracker {
     for (const track of nonLockedTracks) {
       if (
         track.state === "hidden" &&
-        lockedTracks.some((locked) => rectsConflictInProximity(track.rect, locked.rect))
+        lockedTracks.some((locked) =>
+          evalEntriesConflict(track.rect, track.boardRect, locked.rect, locked.boardRect),
+        )
       ) {
         continue;
       }
@@ -433,22 +504,27 @@ export class TemporalEvalTracker {
     }
 
     // 5. Spawn new candidate/locked tracks for remaining unmatched detections (highest priority first),
-    //    suppressing any slit inside the proximity conflict zone of an active locked/candidate track.
+    //    suppressing any slit or opposite-side candidate conflicting with an active locked/candidate track.
     for (const idx of remainingIndices) {
       if (usedDet[idx]) continue;
       const det = detections[idx]!;
+      const detBoardRect = sanitizeBoardRect(det.boardRect);
       const detPriority = detectionPriorityScore(det);
 
       if (
         surviving.some(
-          (t) => t.state === "locked" && rectsConflictInProximity(det.rect, t.rect),
+          (t) =>
+            t.state === "locked" &&
+            evalEntriesConflict(det.rect, detBoardRect, t.rect, t.boardRect),
         )
       ) {
         continue;
       }
 
       const conflictingCandidateIdx = surviving.findIndex(
-        (t) => t.state === "candidate" && rectsConflictInProximity(det.rect, t.rect),
+        (t) =>
+          t.state === "candidate" &&
+          evalEntriesConflict(det.rect, detBoardRect, t.rect, t.boardRect),
       );
       if (conflictingCandidateIdx >= 0) {
         const existing = surviving[conflictingCandidateIdx]!;
@@ -458,12 +534,21 @@ export class TemporalEvalTracker {
         surviving.splice(conflictingCandidateIdx, 1);
       }
 
-      const shouldLockNow = immediateLock || Boolean(det.trusted) || this.lockTicks <= 1;
+      const matchesPreviouslyLockedBoard =
+        detBoardRect !== undefined &&
+        this.rememberedBoardRects.some(
+          (prev) => computeRectIou(prev, detBoardRect) >= this.sameLayoutRelockIou,
+        );
+      const shouldLockNow =
+        immediateLock ||
+        Boolean(det.trusted) ||
+        this.lockTicks <= 1 ||
+        matchesPreviouslyLockedBoard;
       const track: InternalTrack = {
         id: `t${this.nextTrackId++}`,
         state: shouldLockNow ? "locked" : "candidate",
         rect: det.rect,
-        boardRect: sanitizeBoardRect(det.boardRect),
+        boardRect: detBoardRect,
         boardSide: det.boardSide,
         kind: det.kind,
         confidence: det.confidence,
@@ -473,20 +558,21 @@ export class TemporalEvalTracker {
         hiddenTicks: 0,
         relockHits: 0,
       };
+      if (shouldLockNow && detBoardRect) {
+        this.rememberLockedBoard(detBoardRect);
+      }
       surviving.push(track);
     }
 
     // 6. Prune stale hidden tracks that now conflict with an active locked track.
-    const activeLockedRects = surviving
-      .filter((t) => t.state === "locked")
-      .map((t) => t.rect);
+    const activeLocked = surviving.filter((t) => t.state === "locked");
     this.tracks =
-      activeLockedRects.length > 0
+      activeLocked.length > 0
         ? surviving.filter(
             (t) =>
               t.state !== "hidden" ||
-              !activeLockedRects.some((lockedRect) =>
-                rectsConflictInProximity(t.rect, lockedRect),
+              !activeLocked.some((locked) =>
+                evalEntriesConflict(t.rect, t.boardRect, locked.rect, locked.boardRect),
               ),
           )
         : surviving;
@@ -549,6 +635,330 @@ export class TemporalEvalTracker {
       tick: this.tickCount,
       phase,
       activeBars,
+      candidateCount,
+      hiddenCount,
+    };
+  }
+}
+
+/** Active locked standalone chessboard emitted by `TemporalBoardTracker`. */
+export interface TrackedChessboard {
+  readonly id: string;
+  readonly rect: NormalizedRect;
+  readonly score: number;
+  readonly lockedTicks: number;
+  readonly missedTicks: number;
+}
+
+/** Lightweight view of tracked chessboards for fast-path ROI re-verification. */
+export interface TrackedBoardCandidate {
+  readonly rect: NormalizedRect;
+  readonly state: "locked" | "hidden" | "candidate";
+}
+
+/** Immutable snapshot returned by `TemporalBoardTracker.update()` / `getSnapshot()`. */
+export interface TemporalBoardSnapshot {
+  readonly tick: number;
+  readonly phase: TemporalTrackerPhase;
+  readonly activeBoards: readonly TrackedChessboard[];
+  readonly candidateCount: number;
+  readonly hiddenCount: number;
+}
+
+interface InternalBoardTrack {
+  id: string;
+  state: "candidate" | "locked" | "hidden";
+  rect: NormalizedRect;
+  score: number;
+  hits: number;
+  lockedTicks: number;
+  missedTicks: number;
+  hiddenTicks: number;
+  relockHits: number;
+}
+
+/**
+ * Select the primary standalone chessboard rectangle across active locked boards
+ * using the same largest-area + 1.15x hysteresis rule as `selectPrimaryBoardRect`.
+ */
+export function selectPrimaryStandaloneBoardRect(
+  boards: readonly TrackedChessboard[],
+  previousPrimary: NormalizedRect | null,
+  options?: SelectPrimaryBoardOptions,
+): NormalizedRect | null {
+  if (boards.length === 0) return null;
+  const adapted: TrackedEvalBar[] = boards.map((board) => ({
+    id: board.id,
+    rect: board.rect,
+    boardRect: board.rect,
+    boardSide: "right",
+    kind: "bimodal",
+    confidence: board.score,
+    lockedTicks: board.lockedTicks,
+    missedTicks: board.missedTicks,
+  }));
+  return selectPrimaryBoardRect(adapted, previousPrimary, options);
+}
+
+/**
+ * Deterministic temporal locking, jitter deadband, and camera-cut hysteresis tracker
+ * for standalone chessboards detected via `detectChessboards()` when zero eval bars exist.
+ */
+export class TemporalBoardTracker {
+  private readonly lockTicks: number;
+  private readonly hideAfterMissedTicks: number;
+  private readonly relockTicks: number;
+  private readonly rememberHiddenTicks: number;
+  private readonly matchIouThreshold: number;
+  private readonly jitterDeadbandNorm: number;
+  private readonly sameLayoutRelockIou: number;
+
+  private tracks: InternalBoardTrack[] = [];
+  private rememberedBoardRects: NormalizedRect[] = [];
+  private tickCount = 0;
+  private nextTrackId = 1;
+
+  constructor(options?: TemporalTrackerOptions) {
+    this.lockTicks = Math.max(1, Math.round(options?.lockTicks ?? 2));
+    this.hideAfterMissedTicks = Math.max(1, Math.round(options?.hideAfterMissedTicks ?? 2));
+    this.relockTicks = Math.max(1, Math.round(options?.relockTicks ?? 1));
+    this.rememberHiddenTicks = Math.max(1, Math.round(options?.rememberHiddenTicks ?? 90));
+    this.matchIouThreshold = clamp(options?.matchIouThreshold ?? 0.55, 0.2, 0.95);
+    this.jitterDeadbandNorm = clamp(options?.jitterDeadbandNorm ?? 0.0015, 0, 0.01);
+    this.sameLayoutRelockIou = clamp(
+      options?.sameLayoutRelockIou ?? DEFAULT_SAME_LAYOUT_RELOCK_IOU,
+      0.5,
+      0.99,
+    );
+  }
+
+  reset(): void {
+    this.tracks = [];
+    this.rememberedBoardRects = [];
+    this.tickCount = 0;
+  }
+
+  /** Remember a previously locked board layout position on the current video for 1-tick fast re-lock. */
+  rememberLockedBoard(rect: NormalizedRect): void {
+    upsertRememberedBoard(this.rememberedBoardRects, rect, this.sameLayoutRelockIou);
+  }
+
+  /**
+   * Adopt an already-locked chessboard (for example during an eval-bar-to-standalone handoff
+   * when an eval bar transiently drops while the chessboard stays on screen) so standalone
+   * tracking verifies it immediately on the fast path without a 1-tick candidate dropout.
+   */
+  adoptLockedBoard(rect: NormalizedRect, score = 0.85): void {
+    const normRect = normalizeRect(rect);
+    if (!normRect) return;
+    this.rememberLockedBoard(normRect);
+
+    const existing = this.tracks.find(
+      (t) => computeRectIou(t.rect, normRect) >= this.matchIouThreshold,
+    );
+    if (existing) {
+      existing.state = "locked";
+      existing.rect = normRect;
+      existing.score = Math.max(existing.score, score);
+      existing.hits = Math.max(existing.hits, this.lockTicks);
+      existing.lockedTicks = Math.max(1, existing.lockedTicks);
+      existing.missedTicks = 0;
+      existing.hiddenTicks = 0;
+      existing.relockHits = 0;
+      return;
+    }
+
+    this.tracks.push({
+      id: `b${this.nextTrackId++}`,
+      state: "locked",
+      rect: normRect,
+      score,
+      hits: this.lockTicks,
+      lockedTicks: 1,
+      missedTicks: 0,
+      hiddenTicks: 0,
+      relockHits: 0,
+    });
+  }
+
+  update(
+    detections: readonly ChessboardDetection[],
+    options?: TemporalUpdateOptions,
+  ): TemporalBoardSnapshot {
+    this.tickCount += 1;
+    const immediateLock = Boolean(options?.immediateLock);
+    const immediateHide = Boolean(options?.immediateHide);
+
+    const usedDet = new Uint8Array(detections.length);
+    const matchedTrackIds = new Set<string>();
+
+    const lockedTracks = this.tracks.filter((t) => t.state === "locked");
+    const nonLockedTracks = this.tracks
+      .filter((t) => t.state !== "locked")
+      .sort((a, b) => (a.state === "hidden" ? 0 : 1) - (b.state === "hidden" ? 0 : 1));
+
+    const matchTrack = (track: InternalBoardTrack): void => {
+      let bestIdx = -1;
+      let bestIou = 0;
+      for (let i = 0; i < detections.length; i++) {
+        if (usedDet[i]) continue;
+        const iou = computeRectIou(track.rect, detections[i]!.rect);
+        if (iou >= this.matchIouThreshold && iou > bestIou) {
+          bestIou = iou;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx < 0) return;
+
+      const det = detections[bestIdx]!;
+      usedDet[bestIdx] = 1;
+      matchedTrackIds.add(track.id);
+      track.score = det.score;
+      track.missedTicks = 0;
+
+      if (track.state === "locked") {
+        track.rect = snapRectWithDeadband(track.rect, det.rect, this.jitterDeadbandNorm);
+        track.lockedTicks += 1;
+        this.rememberLockedBoard(track.rect);
+      } else if (track.state === "hidden") {
+        track.relockHits += 1;
+        track.rect = normalizeRect(det.rect) ?? track.rect;
+        if (track.relockHits >= this.relockTicks) {
+          track.state = "locked";
+          track.hiddenTicks = 0;
+          track.relockHits = 0;
+          track.lockedTicks += 1;
+          this.rememberLockedBoard(track.rect);
+        }
+      } else {
+        track.hits += 1;
+        track.rect = normalizeRect(det.rect) ?? track.rect;
+        if (immediateLock || track.hits >= this.lockTicks) {
+          track.state = "locked";
+          track.lockedTicks = 1;
+          this.rememberLockedBoard(track.rect);
+        }
+      }
+    };
+
+    for (const track of lockedTracks) {
+      matchTrack(track);
+    }
+    for (const track of nonLockedTracks) {
+      matchTrack(track);
+    }
+
+    const surviving: InternalBoardTrack[] = [];
+    for (const track of this.tracks) {
+      if (matchedTrackIds.has(track.id)) {
+        surviving.push(track);
+        continue;
+      }
+
+      if (track.state === "candidate") {
+        continue;
+      }
+
+      if (track.state === "locked") {
+        track.missedTicks += 1;
+        if (immediateHide || track.missedTicks >= this.hideAfterMissedTicks) {
+          track.state = "hidden";
+          track.hiddenTicks = 1;
+          track.relockHits = 0;
+        }
+        surviving.push(track);
+        continue;
+      }
+
+      track.hiddenTicks += 1;
+      track.relockHits = 0;
+      if (track.hiddenTicks <= this.rememberHiddenTicks) {
+        surviving.push(track);
+      }
+    }
+
+    for (let i = 0; i < detections.length; i++) {
+      if (usedDet[i]) continue;
+      const det = detections[i]!;
+      const normRect = normalizeRect(det.rect);
+      if (!normRect) continue;
+      if (surviving.some((t) => computeRectIou(t.rect, normRect) >= 0.3)) {
+        continue;
+      }
+      const matchesPreviouslyLockedBoard = this.rememberedBoardRects.some(
+        (prev) => computeRectIou(prev, normRect) >= this.sameLayoutRelockIou,
+      );
+      const shouldLockNow =
+        immediateLock || this.lockTicks <= 1 || matchesPreviouslyLockedBoard;
+      if (shouldLockNow) {
+        this.rememberLockedBoard(normRect);
+      }
+      surviving.push({
+        id: `b${this.nextTrackId++}`,
+        state: shouldLockNow ? "locked" : "candidate",
+        rect: normRect,
+        score: det.score,
+        hits: 1,
+        lockedTicks: shouldLockNow ? 1 : 0,
+        missedTicks: 0,
+        hiddenTicks: 0,
+        relockHits: 0,
+      });
+    }
+
+    this.tracks = surviving;
+    return this.getSnapshot();
+  }
+
+  getTrackedCandidates(): TrackedBoardCandidate[] {
+    const statePriority: Record<InternalBoardTrack["state"], number> = {
+      locked: 0,
+      hidden: 1,
+      candidate: 2,
+    };
+    return this.tracks
+      .slice()
+      .sort((a, b) => statePriority[a.state] - statePriority[b.state])
+      .map((t) => ({
+        rect: t.rect,
+        state: t.state,
+      }));
+  }
+
+  getSnapshot(): TemporalBoardSnapshot {
+    const activeBoards: TrackedChessboard[] = [];
+    let candidateCount = 0;
+    let hiddenCount = 0;
+
+    for (const track of this.tracks) {
+      if (track.state === "locked") {
+        activeBoards.push({
+          id: track.id,
+          rect: track.rect,
+          score: track.score,
+          lockedTicks: track.lockedTicks,
+          missedTicks: track.missedTicks,
+        });
+      } else if (track.state === "candidate") {
+        candidateCount += 1;
+      } else {
+        hiddenCount += 1;
+      }
+    }
+
+    let phase: TemporalTrackerPhase = "searching";
+    if (activeBoards.length > 0) {
+      phase = "locked";
+    } else if (hiddenCount > 0) {
+      phase = "hidden";
+    } else if (candidateCount > 0) {
+      phase = "candidate";
+    }
+
+    return {
+      tick: this.tickCount,
+      phase,
+      activeBoards,
       candidateCount,
       hiddenCount,
     };

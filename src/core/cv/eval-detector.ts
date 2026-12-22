@@ -189,7 +189,31 @@ export function areEvalBarsHorizontallyProximate(
   return gapX <= maxGapX;
 }
 
+/**
+ * Check whether two normalized chessboard rectangles refer to the same detected board
+ * (IoU >= 0.30 or containment >= 0.50).
+ */
+export function areSameBoardRects(a: NormalizedRect, b: NormalizedRect): boolean {
+  const ix1 = Math.max(a.x, b.x);
+  const iy1 = Math.max(a.y, b.y);
+  const ix2 = Math.min(a.x + a.w, b.x + b.w);
+  const iy2 = Math.min(a.y + a.h, b.y + b.h);
+  const iw = Math.max(0, ix2 - ix1);
+  const ih = Math.max(0, iy2 - iy1);
+  const inter = iw * ih;
+  if (inter <= 0) return false;
+
+  const areaA = Math.max(1e-9, a.w * a.h);
+  const areaB = Math.max(1e-9, b.w * b.h);
+  const iou = inter / (areaA + areaB - inter);
+  const containment = inter / Math.min(areaA, areaB);
+  return iou >= SAME_BOARD_IOU_THRESHOLD || containment >= SAME_BOARD_CONTAINMENT_THRESHOLD;
+}
+
 function isSameDetectedBoard(a: AdjacentBoardMatch, b: AdjacentBoardMatch): boolean {
+  if (a.boardRect && b.boardRect && areSameBoardRects(a.boardRect, b.boardRect)) {
+    return true;
+  }
   const ix0 = Math.max(a.boardX0, b.boardX0);
   const iy0 = Math.max(a.boardY0, b.boardY0);
   const ix1 = Math.min(a.boardX1, b.boardX1);
@@ -1617,6 +1641,52 @@ function hasBoundedOuterWall(
 }
 
 /**
+ * Detect symmetric decorative left+right uniform borders framing a chessboard (e.g. a 4-sided
+ * wood/dark border around a bar-less board). Real 100% uniform mate eval bars sit on only one
+ * side of the board and never have an identical bounded uniform twin on the opposite board edge.
+ */
+function isSymmetricUniformBoardFrame(
+  gray: GrayFrame,
+  bar: BarPixelSpan,
+  board: AdjacentBoardMatch,
+  photo: VerticalBarPhotometry,
+  refinedGap: number,
+): boolean {
+  const barW = bar.x1 - bar.x0 + 1;
+  const oppositeSide: BoardSide = board.side === "right" ? "left" : "right";
+  const baseX0 =
+    oppositeSide === "left"
+      ? Math.round(board.boardRightExact) + refinedGap
+      : Math.floor(board.boardLeftExact) - refinedGap - barW;
+
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dw = -1; dw <= 1; dw++) {
+      const mw = barW + dw;
+      if (mw < 2) continue;
+      const mx0 = baseX0 + dx;
+      const mx1 = mx0 + mw - 1;
+      if (mx0 < 0 || mx1 >= gray.width) continue;
+
+      const mirrorPhoto = classifyVerticalBarProfile(gray, mx0, mx1, bar.y0, bar.y1);
+      if (mirrorPhoto.kind !== "uniform") continue;
+      if (Math.abs(mirrorPhoto.topLuma - photo.topLuma) > 28) continue;
+
+      const mirrorSpan: BarPixelSpan = { x0: mx0, x1: mx1, y0: bar.y0, y1: bar.y1 };
+      if (!hasBoundedOuterWall(gray, mirrorSpan, oppositeSide, mirrorPhoto).ok) continue;
+      if (!verifyUniformBarBounded(gray, mirrorSpan, oppositeSide, mirrorPhoto)) continue;
+
+      const mirrorBoardWallX = oppositeSide === "right" ? mx1 + 1 : mx0;
+      const mirrorBoardWall = computeVerticalWallContrast(gray, mirrorBoardWallX, bar.y0, bar.y1);
+      if (mirrorBoardWall.activeFrac >= 0.35 && mirrorBoardWall.meanDiff >= 16) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
  * Evaluate a single candidate bar span `(x0, x1, y0, y1)` against photometry, walls, and adjacent board.
  */
 function evaluateBarCandidate(
@@ -1702,6 +1772,9 @@ function evaluateBarCandidate(
     const maxUniGap = Math.max(4, Math.min(8, Math.round((rH / 8) * 0.28)));
     if (refinedGap > maxUniGap || bestBoard.score < 0.74) return null;
     if (!verifyUniformBarBounded(gray, refined, bestBoard.side, finalPhoto)) return null;
+    if (isSymmetricUniformBoardFrame(gray, refined, bestBoard, finalPhoto, refinedGap)) {
+      return null;
+    }
   }
 
   const outerCheck = hasBoundedOuterWall(gray, refined, bestBoard.side, finalPhoto);
@@ -1842,10 +1915,20 @@ export function detectEvalBars(
 
   candidates.sort((a, b) => b.rankScore - a.rankScore);
 
+  // Enforce strict 0-1 eval bar per owning detected board: group accepted candidates by their
+  // owning board and keep only the single highest-scoring candidate per board.
+  const bestPerBoard: RawCandidate[] = [];
+  for (const cand of candidates) {
+    if (bestPerBoard.some((existing) => isSameDetectedBoard(cand.board, existing.board))) {
+      continue;
+    }
+    bestPerBoard.push(cand);
+  }
+
   const kept: RawCandidate[] = [];
   const detections: EvalBarDetection[] = [];
 
-  for (const cand of candidates) {
+  for (const cand of bestPerBoard) {
     const boardEdgeExact =
       cand.board.side === "right" ? cand.board.boardLeftExact : cand.board.boardRightExact;
     const rect = finalizeBarRect(

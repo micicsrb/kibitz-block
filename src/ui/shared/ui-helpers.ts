@@ -274,6 +274,32 @@ export function bindTwoClickConfirm(
 }
 
 /**
+ * Blur a native <select> after a pointer-triggered change so it does not keep
+ * a lingering focus highlight after mouse selection, while preserving full keyboard
+ * Tab + Arrow navigation.
+ */
+export function bindSelectPointerBlur(select: HTMLSelectElement): void {
+  let pointerTriggered = false;
+  select.addEventListener("pointerdown", () => {
+    pointerTriggered = true;
+  });
+  select.addEventListener("keydown", () => {
+    pointerTriggered = false;
+  });
+  select.addEventListener("blur", () => {
+    pointerTriggered = false;
+  });
+  select.addEventListener("change", () => {
+    if (pointerTriggered) {
+      pointerTriggered = false;
+      if (typeof select.blur === "function") {
+        select.blur();
+      }
+    }
+  });
+}
+
+/**
  * Bind an external link element from EXTERNAL_LINKS, or cleanly remove it when url is null.
  */
 export function bindExternalLink(el: HTMLAnchorElement | null, url: string | null): void {

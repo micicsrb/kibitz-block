@@ -77,8 +77,13 @@ describe("v1.1.0 Stage 3: Board Focus Mode, Custom Colors, Peek & Board Pick", (
 
       const styleEl = shadow.children.find((c) => c.tagName === "STYLE");
       expect(styleEl?.textContent).toContain(".kb-focus-layer");
-      expect(styleEl?.textContent).toContain(".kb-focus-panel--frosted");
+      expect(styleEl?.textContent).toContain(".kb-focus-frosted-backdrop");
       expect(styleEl?.textContent).toContain("prefers-reduced-motion: reduce");
+      expect((host.hostElement as unknown as FakeElement).style.zIndex).toBe("26");
+      host.setElevated(true);
+      expect((host.hostElement as unknown as FakeElement).style.zIndex).toBe("100");
+      host.setElevated(false);
+      expect((host.hostElement as unknown as FakeElement).style.zIndex).toBe("26");
 
       // Pause hides the entire Shadow DOM host, hiding focusContainer + maskContainer together.
       host.setVisible(false);
@@ -170,43 +175,57 @@ describe("v1.1.0 Stage 3: Board Focus Mode, Custom Colors, Peek & Board Pick", (
       focusLayer.dispose();
     });
 
-    it("applies solid opaque hex (with fallback) vs frosted backdrop classes cleanly", () => {
+    it("applies solid opaque hex (with fallback) on 4 panels vs unified CSS-masked frosted backdrop cleanly", () => {
       dom = installMockDom();
       const host = new ShadowOverlayHost();
       const focusLayer = new FocusMaskLayer(host.focusContainer);
 
-      focusLayer.updateContentRect({ x: 0, y: 0, width: 800, height: 450 });
+      focusLayer.updateContentRect({ x: 0.4, y: 0.2, width: 800.4, height: 450.2 });
       focusLayer.setBoardRect({ x: 0.1, y: 0.1, w: 0.5, h: 0.8 });
 
       const root = (host.focusContainer as unknown as FakeElement).querySelector(".kb-focus-layer")!;
       const panels = root.querySelectorAll(".kb-focus-panel");
+      const frostedBackdrop = root.querySelector(".kb-focus-frosted-backdrop")!;
+      expect(frostedBackdrop).not.toBeNull();
 
       // Solid default fallback when invalid hex provided
       focusLayer.setConfig({ enabled: true, style: "solid", color: "rgba(0,0,0,0.5)" });
+      expect(frostedBackdrop.style.display).toBe("none");
       for (const panel of panels) {
-        expect(panel.classList.contains("kb-focus-panel--frosted")).toBe(false);
+        expect(panel.style.display).toBe("block");
         expect(panel.style.backgroundColor).toBe("#12151c");
-        expect(panel.style.backdropFilter).toBe("");
       }
 
       // Solid custom hex (trimmed and lowercased)
       focusLayer.setConfig({ enabled: true, style: "solid", color: " #1A2B3C " });
+      expect(frostedBackdrop.style.display).toBe("none");
       for (const panel of panels) {
-        expect(panel.classList.contains("kb-focus-panel--frosted")).toBe(false);
+        expect(panel.style.display).toBe("block");
         expect(panel.style.backgroundColor).toBe("#1a2b3c");
       }
 
-      // Frosted mode adds frosted class and clears inline backgroundColor
+      // Frosted mode hides 4 panels and renders unified integer-rounded frosted backdrop with cutout mask
       focusLayer.setConfig({ enabled: true, style: "frosted", color: "#1a2b3c" });
       for (const panel of panels) {
-        expect(panel.classList.contains("kb-focus-panel--frosted")).toBe(true);
+        expect(panel.style.display).toBe("none");
         expect(panel.style.backgroundColor).toBe("");
       }
+      expect(frostedBackdrop.style.display).toBe("block");
+      expect(frostedBackdrop.style.pointerEvents).toBe("none");
+      expect(frostedBackdrop.style.left).toBe("0px");
+      expect(frostedBackdrop.style.top).toBe("0px");
+      expect(frostedBackdrop.style.width).toBe("801px");
+      expect(frostedBackdrop.style.height).toBe("450px");
+      expect(frostedBackdrop.style.maskPosition).toBe("0 0, 80px 45px");
+      expect(frostedBackdrop.style.maskSize).toBe("100% 100%, 401px 360px");
 
-      // Switching back to solid removes frosted class and restores hex
+      // Switching back to solid hides frosted backdrop and restores 4 solid panels
       focusLayer.setConfig({ enabled: true, style: "solid", color: "#000000" });
+      expect(frostedBackdrop.style.display).toBe("none");
+      expect(frostedBackdrop.style.maskPosition).toBe("");
+      expect(frostedBackdrop.style.maskSize).toBe("");
       for (const panel of panels) {
-        expect(panel.classList.contains("kb-focus-panel--frosted")).toBe(false);
+        expect(panel.style.display).toBe("block");
         expect(panel.style.backgroundColor).toBe("#000000");
       }
 
@@ -555,18 +574,17 @@ describe("v1.1.0 Stage 3: Board Focus Mode, Custom Colors, Peek & Board Pick", (
       expect(chip.hidden).toBe(false);
       expect(chip.textContent).toBe("Board Focus");
       expect(cancelBtn.hidden).toBe(false);
-      expect(hint.textContent).toBe(
-        "Drag across the chessboard to set Board Focus area · Esc to cancel",
-      );
+      expect(hint.textContent).toBe("Drag across a board · Esc to cancel");
 
-      // Idle hover must NOT trigger Click-to-Snap or captureFrame.
+      // Entering board mode captures at most 1 frame; idle hover must NOT capture extra frames.
+      expect(captureFrame).toHaveBeenCalledTimes(1);
       backdrop.dispatch("pointermove", { button: 0, pointerId: 1, clientX: 250, clientY: 200 });
-      expect(captureFrame).not.toHaveBeenCalled();
+      expect(captureFrame).toHaveBeenCalledTimes(1);
 
-      // Single click without drag must NOT snap or commit.
+      // Single click without detected boards must NOT commit.
       backdrop.dispatch("pointerdown", { button: 0, pointerId: 1, clientX: 250, clientY: 200 });
       backdrop.dispatch("pointerup", { button: 0, pointerId: 1, clientX: 251, clientY: 201 });
-      expect(captureFrame).not.toHaveBeenCalled();
+      expect(captureFrame).toHaveBeenCalledTimes(1);
       expect(onCommit).not.toHaveBeenCalled();
       expect(onBoardCommit).not.toHaveBeenCalled();
       expect(tool.isActive()).toBe(true);
@@ -583,7 +601,7 @@ describe("v1.1.0 Stage 3: Board Focus Mode, Custom Colors, Peek & Board Pick", (
       backdrop.dispatch("pointermove", { button: 0, pointerId: 3, clientX: 400, clientY: 365 });
       backdrop.dispatch("pointerup", { button: 0, pointerId: 3, clientX: 400, clientY: 365 });
 
-      expect(captureFrame).not.toHaveBeenCalled();
+      expect(captureFrame).toHaveBeenCalledTimes(1);
       expect(onCommit).not.toHaveBeenCalled();
       expect(tool.isActive()).toBe(false);
       expect(onBoardCommit).toHaveBeenCalledTimes(1);
@@ -599,9 +617,8 @@ describe("v1.1.0 Stage 3: Board Focus Mode, Custom Colors, Peek & Board Pick", (
         canvasDegraded: true,
         forceVideoScope: true,
       });
-      expect(hint.textContent).toBe(
-        "Drag across the chessboard to set Board Focus area · Esc to cancel",
-      );
+      expect(captureFrame).toHaveBeenCalledTimes(1);
+      expect(hint.textContent).toBe("Drag across a board · Esc to cancel");
 
       backdrop.dispatch("pointerdown", { button: 0, pointerId: 4, clientX: 160, clientY: 85 });
       backdrop.dispatch("pointermove", { button: 0, pointerId: 4, clientX: 460, clientY: 365 });
@@ -622,7 +639,7 @@ describe("v1.1.0 Stage 3: Board Focus Mode, Custom Colors, Peek & Board Pick", (
       expect(roleGroup.hidden).toBe(false);
       expect(styleGroup.hidden).toBe(false);
       expect(autoCropBtn.hidden).toBe(false);
-      expect(hint.textContent).toBe("Drag for exact box · Click to snap");
+      expect(hint.textContent).toBe("Drag to draw a mask · Esc to cancel");
 
       tool.dispose();
     });

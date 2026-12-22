@@ -32,6 +32,14 @@ const DEFAULT_ASPECT_RATIO = 16 / 9;
 const FALLBACK_PAD_X_MIN = 0.035;
 const FALLBACK_PAD_X_MULT = 2.5;
 const FALLBACK_PAD_Y = 0.015;
+const FOCUSED_BOARD_IOU_THRESHOLD = 0.35;
+const FOCUSED_BOARD_CONTAINMENT_THRESHOLD = 0.50;
+
+export interface FocusedBoardEvalMatchOptions {
+  readonly maskBoardRect?: NormalizedRect | null;
+  readonly videoAspectRatio?: number;
+  readonly totalEvalCount?: number;
+}
 
 function pointInsideRect(pt: { x: number; y: number }, rect: NormalizedRect): boolean {
   return (
@@ -40,6 +48,116 @@ function pointInsideRect(pt: { x: number; y: number }, rect: NormalizedRect): bo
     pt.y >= rect.y &&
     pt.y <= rect.y + rect.h
   );
+}
+
+function computeRectOverlapStats(
+  a: NormalizedRect,
+  b: NormalizedRect,
+): { iou: number; interOverA: number; interOverMin: number } {
+  const ix1 = Math.max(a.x, b.x);
+  const iy1 = Math.max(a.y, b.y);
+  const ix2 = Math.min(a.x + a.w, b.x + b.w);
+  const iy2 = Math.min(a.y + a.h, b.y + b.h);
+  const iw = Math.max(0, ix2 - ix1);
+  const ih = Math.max(0, iy2 - iy1);
+  const inter = iw * ih;
+  if (inter <= 0) {
+    return { iou: 0, interOverA: 0, interOverMin: 0 };
+  }
+  const areaA = Math.max(1e-9, a.w * a.h);
+  const areaB = Math.max(1e-9, b.w * b.h);
+  const union = areaA + areaB - inter;
+  return {
+    iou: union > 0 ? inter / union : 0,
+    interOverA: inter / areaA,
+    interOverMin: inter / Math.min(areaA, areaB),
+  };
+}
+
+/**
+ * Determine whether an `eval` mask belongs to the currently focused board (`focusedBoardRect`)
+ * rather than a different (hidden) board covered by Board Focus.
+ * - When a CV/verified `maskBoardRect` is available, matches by board overlap (IoU >= 0.35, or
+ *   `maskBoardRect` center inside `focusedBoardRect` with >= 0.50 containment).
+ * - Otherwise (manual/static eval mask), checks adjacency/proximity to `focusedBoardRect`.
+ */
+export function isEvalMaskBelongingToFocusedBoard(
+  mask: Pick<MaskDefinition, "rect" | "boardSide">,
+  focusedBoardRect: NormalizedRect,
+  options: FocusedBoardEvalMatchOptions = {},
+): boolean {
+  const maskBoard = options.maskBoardRect ?? null;
+  if (maskBoard && maskBoard.w > 0 && maskBoard.h > 0) {
+    const stats = computeRectOverlapStats(maskBoard, focusedBoardRect);
+    if (stats.iou >= FOCUSED_BOARD_IOU_THRESHOLD) {
+      return true;
+    }
+    const maskCenter = {
+      x: maskBoard.x + maskBoard.w * 0.5,
+      y: maskBoard.y + maskBoard.h * 0.5,
+    };
+    if (
+      pointInsideRect(maskCenter, focusedBoardRect) &&
+      stats.interOverMin >= FOCUSED_BOARD_CONTAINMENT_THRESHOLD
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  const m = mask.rect;
+  const b = focusedBoardRect;
+
+  const directOverlap = computeRectOverlapStats(m, b);
+  if (directOverlap.interOverA > 0.25) {
+    return true;
+  }
+
+  if (mask.boardSide === "left" || mask.boardSide === "right") {
+    const inferredRegion = computeEvalBoardRegion(
+      mask,
+      options.videoAspectRatio ?? DEFAULT_ASPECT_RATIO,
+    );
+    const regionStats = computeRectOverlapStats(inferredRegion, b);
+    if (regionStats.iou >= FOCUSED_BOARD_IOU_THRESHOLD) {
+      return true;
+    }
+  }
+
+  const isSingleEval = (options.totalEvalCount ?? 0) === 1;
+  const maxGapFloor = isSingleEval ? 0.08 : 0.06;
+  const minAlignRatio = isSingleEval ? 0.45 : 0.50;
+
+  if (m.h >= m.w) {
+    const yOverlap = Math.max(0, Math.min(m.y + m.h, b.y + b.h) - Math.max(m.y, b.y));
+    const vRatio = yOverlap / Math.max(1e-6, Math.min(m.h, b.h));
+    if (vRatio < minAlignRatio) {
+      return false;
+    }
+
+    const maxGapX = Math.max(maxGapFloor, m.w * 3.5, b.w * 0.14);
+    const barCenterX = m.x + m.w * 0.5;
+    const boardCenterX = b.x + b.w * 0.5;
+
+    if (mask.boardSide === "right" && barCenterX > boardCenterX) {
+      return false;
+    }
+    if (mask.boardSide === "left" && barCenterX < boardCenterX) {
+      return false;
+    }
+
+    const gapX = Math.max(0, b.x - (m.x + m.w), m.x - (b.x + b.w));
+    return gapX <= maxGapX;
+  }
+
+  const xOverlap = Math.max(0, Math.min(m.x + m.w, b.x + b.w) - Math.max(m.x, b.x));
+  const hRatio = xOverlap / Math.max(1e-6, Math.min(m.w, b.w));
+  if (hRatio < minAlignRatio) {
+    return false;
+  }
+  const maxGapY = Math.max(maxGapFloor, m.h * 3.5, b.h * 0.14);
+  const gapY = Math.max(0, b.y - (m.y + m.h), m.y - (b.y + b.h));
+  return gapY <= maxGapY;
 }
 
 /**

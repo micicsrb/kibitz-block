@@ -9,7 +9,6 @@ import { projectNormalizedRectToCss } from "../../core/geometry/content-rect.js"
 import { DEFAULT_SOLID_COLORS, resolveEffectiveFill } from "../../core/presets/schema.js";
 import { colorLuminanceDelta, computeRimFill } from "../../core/sampling/rim-fill.js";
 import type {
-  BoardFocusStyle,
   FrameBuffer,
   MaskDefinition,
   NormalizedRect,
@@ -42,7 +41,7 @@ function isValidNormalizedRect(rect: NormalizedRect | null | undefined): rect is
  * Determine whether a mask lies outside the Board Focus cutout (allowing flush CV eval bars
  * with a tiny anti-chroma-bleed seam sliver into the board edge to remain seamlessly subsumed).
  */
-function isMaskSubsumedByBoardFocus(
+export function isMaskSubsumedByBoardFocus(
   maskRect: NormalizedRect,
   boardRect: NormalizedRect,
 ): boolean {
@@ -105,7 +104,7 @@ export class MaskLayer {
   private ghostEl: HTMLDivElement | null = null;
   private boardFocusActive = false;
   private boardFocusRect: NormalizedRect | null = null;
-  private boardFocusStyle: BoardFocusStyle = "solid";
+  private hiddenFocusEvalIds: ReadonlySet<string> = new Set();
   private hoveredIds = new Set<string>();
   private proximityHost: HTMLElement | null = null;
   private proximityRafId: number | null = null;
@@ -256,19 +255,46 @@ export class MaskLayer {
         el.dataset.maskId = mask.id;
         el.dataset.maskRole = mask.role;
         el.addEventListener("pointerdown", (event) => {
-          if (event.button !== 0 || this.selectionModeActive || this.settings.streamerMode) return;
+          if (
+            event.button !== 0 ||
+            this.selectionModeActive ||
+            this.settings.streamerMode ||
+            this.isHiddenFocusEvalMask(mask.id)
+          ) {
+            return;
+          }
           event.stopPropagation();
         });
         el.addEventListener("mousedown", (event) => {
-          if (event.button !== 0 || this.selectionModeActive || this.settings.streamerMode) return;
+          if (
+            event.button !== 0 ||
+            this.selectionModeActive ||
+            this.settings.streamerMode ||
+            this.isHiddenFocusEvalMask(mask.id)
+          ) {
+            return;
+          }
           event.stopPropagation();
         });
         el.addEventListener("mouseup", (event) => {
-          if (event.button !== 0 || this.selectionModeActive || this.settings.streamerMode) return;
+          if (
+            event.button !== 0 ||
+            this.selectionModeActive ||
+            this.settings.streamerMode ||
+            this.isHiddenFocusEvalMask(mask.id)
+          ) {
+            return;
+          }
           event.stopPropagation();
         });
         el.addEventListener("click", (event) => {
-          if (this.selectionModeActive || this.settings.streamerMode) return;
+          if (
+            this.selectionModeActive ||
+            this.settings.streamerMode ||
+            this.isHiddenFocusEvalMask(mask.id)
+          ) {
+            return;
+          }
           event.preventDefault();
           event.stopPropagation();
           const current = this.entries.get(mask.id);
@@ -353,14 +379,27 @@ export class MaskLayer {
   setBoardFocusContext(
     active: boolean,
     boardRect: NormalizedRect | null,
-    style: BoardFocusStyle = "solid",
+    hiddenEvalMaskIds?: ReadonlySet<string>,
   ): void {
     const nextActive = Boolean(active) && isValidNormalizedRect(boardRect);
     this.boardFocusActive = nextActive;
     this.boardFocusRect = nextActive
       ? { x: boardRect.x, y: boardRect.y, w: boardRect.w, h: boardRect.h }
       : null;
-    this.boardFocusStyle = style === "frosted" ? "frosted" : "solid";
+    this.hiddenFocusEvalIds =
+      nextActive && hiddenEvalMaskIds && hiddenEvalMaskIds.size > 0
+        ? new Set(hiddenEvalMaskIds)
+        : new Set();
+
+    for (const id of this.hiddenFocusEvalIds) {
+      const entry = this.entries.get(id);
+      if (!entry) continue;
+      entry.el.classList.remove("kb-mask--near");
+      if (this.hoveredIds.delete(id)) {
+        this.callbacks.onMaskHoverChange?.(entry.mask, false);
+      }
+    }
+
     this.applyBoardFocusSubsumedClasses();
   }
 
@@ -521,7 +560,11 @@ export class MaskLayer {
     this.popupHoverGhostRect = null;
     this.boardFocusActive = false;
     this.boardFocusRect = null;
-    this.boardFocusStyle = "solid";
+    this.hiddenFocusEvalIds = new Set();
+  }
+
+  private isHiddenFocusEvalMask(maskId: string): boolean {
+    return this.boardFocusActive && this.hiddenFocusEvalIds.has(maskId);
   }
 
   private applyInteractivityAttributes(): void {
@@ -561,17 +604,17 @@ export class MaskLayer {
 
   private applyBoardFocusSubsumedClasses(): void {
     const active = this.boardFocusActive && this.boardFocusRect !== null;
-    const isSolid = this.boardFocusStyle === "solid";
-    const isFrosted = this.boardFocusStyle === "frosted";
     for (const entry of this.entries.values()) {
-      const outsideBoard =
+      const subsumed =
         active &&
         this.boardFocusRect !== null &&
         isMaskSubsumedByBoardFocus(entry.mask.rect, this.boardFocusRect);
-      const solidSubsumed = outsideBoard && isSolid;
-      const frostedEval = outsideBoard && isFrosted && entry.mask.role === "eval";
-      entry.el.classList.toggle("kb-mask--focus-subsumed", solidSubsumed);
-      entry.el.classList.toggle("kb-mask--focus-frosted-eval", frostedEval);
+      const hiddenFocusEval = subsumed && this.hiddenFocusEvalIds.has(entry.mask.id);
+      entry.el.classList.toggle("kb-mask--focus-subsumed", subsumed);
+      entry.el.classList.toggle("kb-mask--focus-hidden-eval", hiddenFocusEval);
+      if (hiddenFocusEval) {
+        entry.el.classList.remove("kb-mask--near");
+      }
     }
   }
 
@@ -715,6 +758,14 @@ export class MaskLayer {
     const py = this.lastPointerClient.y - hostRect.top;
 
     for (const [id, entry] of this.entries) {
+      if (this.isHiddenFocusEvalMask(id)) {
+        entry.el.classList.remove("kb-mask--near");
+        if (this.hoveredIds.delete(id)) {
+          this.callbacks.onMaskHoverChange?.(entry.mask, false);
+        }
+        continue;
+      }
+
       const box = entry.cssRect;
       if (!box) {
         entry.el.classList.remove("kb-mask--near");

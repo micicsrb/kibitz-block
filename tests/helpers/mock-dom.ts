@@ -113,6 +113,25 @@ export class FakeElement {
     return child;
   }
 
+  insertBefore(newNode: FakeElement, referenceNode: FakeElement | null): FakeElement {
+    if (newNode.parentElement) {
+      newNode.remove();
+    }
+    newNode.parentElement = this;
+    newNode.isConnected = this.isConnected;
+    if (!referenceNode) {
+      this.children.push(newNode);
+      return newNode;
+    }
+    const idx = this.children.indexOf(referenceNode);
+    if (idx === -1) {
+      this.children.push(newNode);
+    } else {
+      this.children.splice(idx, 0, newNode);
+    }
+    return newNode;
+  }
+
   append(...nodes: FakeElement[]): void {
     for (const node of nodes) {
       this.appendChild(node);
@@ -235,6 +254,7 @@ export class FakeElement {
     return [];
   }
   focus(): void {}
+  blur(): void {}
 
   querySelectorAll(selector: string): FakeElement[] {
     const out: FakeElement[] = [];
@@ -314,12 +334,8 @@ export function installMockDom(
     register("span", "kb-platform-tag");
     register("span", "kb-channel-name");
     register("span", "kb-mode-tag");
-    register("button", "kb-rule-toggle");
+    register("select", "kb-channel-rule", { value: "default" });
     register("div", "kb-context-subline");
-    register("div", "kb-channel-rule-row");
-    register("input", "kb-rule-default", { type: "radio", name: "channel-rule", value: "auto" });
-    register("input", "kb-rule-allow", { type: "radio", name: "channel-rule", value: "allow" });
-    register("input", "kb-rule-block", { type: "radio", name: "channel-rule", value: "block" });
 
     const banner = register("div", "kb-status-banner");
     const bannerIcon = register("svg", "kb-banner-icon");

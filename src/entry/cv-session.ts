@@ -5,17 +5,29 @@
  */
 
 import {
+  type ChessboardDetection,
+  detectChessboards,
+  verifyChessboardAtOrInsideRoi,
+  verifyChessboardRoi,
+} from "../core/cv/chessboard.js";
+import {
+  areSameBoardRects,
   detectEvalBars,
   type EvalRoiCandidate,
   verifyEvalRois,
 } from "../core/cv/eval-detector.js";
 import {
   analyzeSceneChangeOutsideRects,
+  computeRectLumaSignature,
   computeSceneDelta,
   computeSceneSignature,
+  extractGrayFrame,
+  type GrayFrame,
 } from "../core/cv/features.js";
 import {
   selectPrimaryBoardRect,
+  selectPrimaryStandaloneBoardRect,
+  TemporalBoardTracker,
   type TemporalDetectionInput,
   TemporalEvalTracker,
   type TemporalTrackerSnapshot,
@@ -39,11 +51,14 @@ import type { MaskLayoutState, TaggedManualMask } from "./mask-layout-state.js";
 export const CV_FRAME_MAX_LONG = 480;
 export const CV_FRAME_MAX_SHORT = 270;
 export const CV_TICK_INTERVAL_MS = 600; // ~1.67 fps (within 1.5-2 fps / 550-700 ms power budget)
+export const BOARD_FOCUS_PROBE_INTERVAL_MS = 180; // Lightweight 16-sample board-region luma probe for snappy camera-cut hide/reappear
 export const FAST_CONFIRM_INTERVAL_MS = 200; // One-shot confirmation probe for hits===1 or missedTicks===1
 export const PAUSED_CONFIRM_DELAY_MS = 260;
 export const TRANSIENT_RETRY_DELAY_MS = 350;
 export const MAX_TRANSIENT_CAPTURE_RETRIES = 4;
 export const SCENE_CHANGE_WAKE_DELTA = 18;
+export const BOARD_SCENE_CUT_DELTA = 18;
+export const STANDALONE_BOARD_HIDE_AFTER_MISSED_TICKS = 3;
 export const OUTSIDE_SCENE_MEAN_DELTA = 14;
 export const OUTSIDE_SCENE_CHANGED_CELLS = 4;
 export const MULTI_BOARD_DISCOVERY_INTERVAL = 7; // ~4.2 s periodic check for newly appearing 2nd/3rd boards
@@ -64,6 +79,7 @@ export interface CvSessionDiagnostics {
   readonly hasCvTimer: boolean;
   readonly hasRetryTimer: boolean;
   readonly hasFastConfirmTimer: boolean;
+  readonly hasBoardFocusProbeTimer: boolean;
   readonly primaryBoardRect: NormalizedRect | null;
   readonly trackerSnapshot: TemporalTrackerSnapshot;
 }
@@ -72,6 +88,7 @@ export interface CvRuntimeSessionDeps {
   masks: MaskLayoutState;
   getSettings: () => UserSettings;
   isAutoDetectEffective: () => boolean;
+  isBoardDetectEffective?: () => boolean;
   isSelectionActive: () => boolean;
   isDegraded: () => boolean;
   ensureCanvasProbeRun: () => void;
@@ -94,12 +111,24 @@ interface FastRoiBatchItem {
   manualMaskId?: string;
 }
 
+type ManualBoardVerificationMode = "unprobed" | "verified" | "static";
+
+function rectKey(rect: NormalizedRect): string {
+  return `${rect.x},${rect.y},${rect.w},${rect.h}`;
+}
+
 export class CvRuntimeSession {
   private readonly deps: CvRuntimeSessionDeps;
 
   private autoTracker = new TemporalEvalTracker({
     lockTicks: 2,
     hideAfterMissedTicks: 2,
+    relockTicks: 1,
+    rememberHiddenTicks: 90,
+  });
+  private standaloneBoardTracker = new TemporalBoardTracker({
+    lockTicks: 2,
+    hideAfterMissedTicks: STANDALONE_BOARD_HIDE_AFTER_MISSED_TICKS,
     relockTicks: 1,
     rememberHiddenTicks: 90,
   });
@@ -114,10 +143,23 @@ export class CvRuntimeSession {
       confidence: number;
     }
   >();
+  private manualBoardKey: string | null = null;
+  private manualBoardVerificationMode: ManualBoardVerificationMode = "unprobed";
+  private manualBoardVisible = true;
+  private manualBoardMissedTicks = 0;
+  private lastVerifiedManualBoardSignature: Uint8Array | null = null;
+
   private primaryBoardRect: NormalizedRect | null = null;
+  private primaryBoardSource: "eval" | "standalone" | null = null;
+  private lastLockedBoardRect: NormalizedRect | null = null;
+  private lastVerifiedBoardRect: NormalizedRect | null = null;
+  private lastVerifiedBoardSignature: Uint8Array | null = null;
+  private lastCutBoardSignature: Uint8Array | null = null;
   private lastSceneSignature: Uint8Array | null = null;
   private emptyScanStreak = 0;
   private emptySkipCounter = 0;
+  private boardEmptyScanStreak = 0;
+  private boardEmptySkipCounter = 0;
   private ticksSinceFullDiscovery = 0;
   private transientCaptureRetries = 0;
   private lastCachedRoiSignature = "";
@@ -125,9 +167,18 @@ export class CvRuntimeSession {
   private cvTimer: number | null = null;
   private retryTimer: number | null = null;
   private fastConfirmTimer: number | null = null;
+  private boardFocusProbeTimer: number | null = null;
 
   constructor(deps: CvRuntimeSessionDeps) {
     this.deps = deps;
+  }
+
+  private isBoardDetectEffective(): boolean {
+    return Boolean(this.deps.isBoardDetectEffective?.());
+  }
+
+  private isCvLoopEffective(): boolean {
+    return this.deps.isAutoDetectEffective() || this.isBoardDetectEffective();
   }
 
   getTrackerSnapshot(): TemporalTrackerSnapshot {
@@ -136,6 +187,42 @@ export class CvRuntimeSession {
 
   getPrimaryBoardRect(): NormalizedRect | null {
     return this.primaryBoardRect;
+  }
+
+  getEvalMaskBoardRect(maskId: string): NormalizedRect | null {
+    if (maskId.startsWith("auto:")) {
+      const trackId = maskId.slice("auto:".length);
+      const bar = this.autoTracker.getSnapshot().activeBars.find((b) => b.id === trackId);
+      return bar?.boardRect ?? null;
+    }
+    return this.verifiedManualBoards.get(maskId)?.boardRect ?? null;
+  }
+
+  setManualBoardVerification(rect: NormalizedRect, mode: "verified" | "static"): void {
+    this.manualBoardKey = rectKey(rect);
+    this.manualBoardVerificationMode = mode;
+    this.manualBoardVisible = true;
+    this.manualBoardMissedTicks = 0;
+    this.lastVerifiedManualBoardSignature = null;
+  }
+
+  clearManualBoardVerification(): void {
+    this.manualBoardKey = null;
+    this.manualBoardVerificationMode = "unprobed";
+    this.manualBoardVisible = true;
+    this.manualBoardMissedTicks = 0;
+    this.lastVerifiedManualBoardSignature = null;
+  }
+
+  isManualBoardVisible(rect: NormalizedRect): boolean {
+    const key = rectKey(rect);
+    if (this.manualBoardKey !== key) {
+      return true;
+    }
+    if (this.manualBoardVerificationMode !== "verified") {
+      return true;
+    }
+    return this.manualBoardVisible;
   }
 
   getDiagnostics(): CvSessionDiagnostics {
@@ -147,6 +234,7 @@ export class CvRuntimeSession {
       hasCvTimer: this.cvTimer !== null,
       hasRetryTimer: this.retryTimer !== null,
       hasFastConfirmTimer: this.fastConfirmTimer !== null,
+      hasBoardFocusProbeTimer: this.boardFocusProbeTimer !== null,
       primaryBoardRect: this.primaryBoardRect,
       trackerSnapshot: this.autoTracker.getSnapshot(),
     };
@@ -171,6 +259,13 @@ export class CvRuntimeSession {
     this.refreshPrimaryBoardRect([]);
   }
 
+  resetStandaloneBoardTracker(): void {
+    this.standaloneBoardTracker.reset();
+    this.boardEmptyScanStreak = 0;
+    this.boardEmptySkipCounter = 0;
+    this.refreshPrimaryBoardRect(this.autoTracker.getSnapshot().activeBars);
+  }
+
   reset(): void {
     this.resetRouteState();
   }
@@ -178,20 +273,38 @@ export class CvRuntimeSession {
   suspend(): void {
     this.stopTimers();
     this.autoTracker.reset();
+    this.standaloneBoardTracker.reset();
     this.verifiedManualTracker.reset();
     this.verifiedManualBoards.clear();
+    this.clearManualBoardVerification();
     this.primaryBoardRect = null;
+    this.primaryBoardSource = null;
+    this.lastLockedBoardRect = null;
+    this.lastVerifiedBoardRect = null;
+    this.lastVerifiedBoardSignature = null;
+    this.lastCutBoardSignature = null;
+    this.boardEmptyScanStreak = 0;
+    this.boardEmptySkipCounter = 0;
   }
 
   resetRouteState(): void {
     this.stopTimers();
     this.autoTracker.reset();
+    this.standaloneBoardTracker.reset();
     this.verifiedManualTracker.reset();
     this.verifiedManualBoards.clear();
+    this.clearManualBoardVerification();
     this.primaryBoardRect = null;
+    this.primaryBoardSource = null;
+    this.lastLockedBoardRect = null;
+    this.lastVerifiedBoardRect = null;
+    this.lastVerifiedBoardSignature = null;
+    this.lastCutBoardSignature = null;
     this.lastSceneSignature = null;
     this.emptyScanStreak = 0;
     this.emptySkipCounter = 0;
+    this.boardEmptyScanStreak = 0;
+    this.boardEmptySkipCounter = 0;
     this.ticksSinceFullDiscovery = 0;
     this.transientCaptureRetries = 0;
     this.lastCachedRoiSignature = "";
@@ -200,12 +313,14 @@ export class CvRuntimeSession {
   pausePlaybackTimers(): void {
     this.clearCvInterval();
     this.clearFastConfirmTimer();
+    this.clearBoardFocusProbeTimer();
   }
 
   stopTimers(): void {
     this.clearCvInterval();
     this.clearRetryTimer();
     this.clearFastConfirmTimer();
+    this.clearBoardFocusProbeTimer();
   }
 
   /**
@@ -214,7 +329,7 @@ export class CvRuntimeSession {
    */
   rescan(): void {
     if (
-      !this.deps.isAutoDetectEffective() ||
+      !this.isCvLoopEffective() ||
       document.visibilityState !== "visible" ||
       this.deps.isSelectionActive()
     ) {
@@ -223,6 +338,8 @@ export class CvRuntimeSession {
 
     this.emptyScanStreak = 0;
     this.emptySkipCounter = 0;
+    this.boardEmptyScanStreak = 0;
+    this.boardEmptySkipCounter = 0;
     this.ticksSinceFullDiscovery = 0;
     this.clearRetryTimer();
     this.clearFastConfirmTimer();
@@ -231,7 +348,7 @@ export class CvRuntimeSession {
 
   syncLoopState(triggerImmediate?: CvTickReason): void {
     if (
-      !this.deps.isAutoDetectEffective() ||
+      !this.isCvLoopEffective() ||
       document.visibilityState !== "visible" ||
       this.deps.isSelectionActive()
     ) {
@@ -264,9 +381,11 @@ export class CvRuntimeSession {
           this.runTick("timer");
         }, CV_TICK_INTERVAL_MS);
       }
+      this.syncBoardFocusProbeTimer(true);
     } else {
       this.clearCvInterval();
       this.clearFastConfirmTimer();
+      this.clearBoardFocusProbeTimer();
     }
 
     if (
@@ -279,9 +398,12 @@ export class CvRuntimeSession {
     }
   }
 
-  runTick(reason: CvTickReason): void {
+  runTick(reason: CvTickReason, preCapturedFrame?: FrameBuffer): void {
+    const evalEnabled = this.deps.isAutoDetectEffective();
+    const boardEnabled = this.isBoardDetectEffective();
+
     if (
-      !this.deps.isAutoDetectEffective() ||
+      (!evalEnabled && !boardEnabled) ||
       document.visibilityState !== "visible" ||
       this.deps.isSelectionActive()
     ) {
@@ -318,22 +440,28 @@ export class CvRuntimeSession {
       return;
     }
 
-    const capture = this.deps.captureCvFrame(video);
-    if (capture.status !== "ok") {
-      if (
-        capture.status === "not-ready" &&
-        !this.deps.isDegraded() &&
-        this.cvTimer === null &&
-        this.retryTimer === null &&
-        this.transientCaptureRetries < MAX_TRANSIENT_CAPTURE_RETRIES
-      ) {
-        this.transientCaptureRetries += 1;
-        this.scheduleRetryTimer(TRANSIENT_RETRY_DELAY_MS);
+    let frame: FrameBuffer;
+    if (preCapturedFrame) {
+      this.transientCaptureRetries = 0;
+      frame = preCapturedFrame;
+    } else {
+      const capture = this.deps.captureCvFrame(video);
+      if (capture.status !== "ok") {
+        if (
+          capture.status === "not-ready" &&
+          !this.deps.isDegraded() &&
+          this.cvTimer === null &&
+          this.retryTimer === null &&
+          this.transientCaptureRetries < MAX_TRANSIENT_CAPTURE_RETRIES
+        ) {
+          this.transientCaptureRetries += 1;
+          this.scheduleRetryTimer(TRANSIENT_RETRY_DELAY_MS);
+        }
+        return;
       }
-      return;
+      this.transientCaptureRetries = 0;
+      frame = capture.buffer;
     }
-    this.transientCaptureRetries = 0;
-    const frame = capture.buffer;
 
     const frameAspect = frame.width / frame.height;
     const prevSceneSig = this.lastSceneSignature;
@@ -349,228 +477,491 @@ export class CvRuntimeSession {
     if (isImmediateTrigger) {
       this.emptyScanStreak = 0;
       this.emptySkipCounter = 0;
+      this.boardEmptyScanStreak = 0;
+      this.boardEmptySkipCounter = 0;
     }
 
-    // Priority 1/2/3 candidate ROI batch (single shared GrayFrame extraction, ~1-2 ms total).
-    // Strictly exclude hidden manual masks and currently unverified manual masks from blocking auto ROIs.
-    const manualEntries = this.deps.masks.getAllManualMasks();
-    const activeVerifiedManualEntries = manualEntries.filter(
-      (entry) => entry.verificationMode === "verified" && !entry.mask.hidden,
-    );
-    const blockingStaticMasks = manualEntries
-      .filter(
-        (entry) =>
-          entry.verificationMode === "static" &&
-          !entry.mask.hidden &&
-          (entry.scope === "session" || entry.variantIndex === 0),
-      )
-      .map((entry) => entry.mask);
-
-    const prevVisibleVerifiedIds = new Set<string>();
-    const blockingVerifiedMasks: MaskDefinition[] = [];
-    for (const entry of activeVerifiedManualEntries) {
-      if (this.verifiedManualTracker.isVisible(entry.mask.id)) {
-        prevVisibleVerifiedIds.add(entry.mask.id);
-        if (!immediateHide) {
-          blockingVerifiedMasks.push(entry.mask);
-        }
-      }
-    }
-
-    const batchItems = this.buildFastPathRoiBatch(
-      activeVerifiedManualEntries,
-      blockingStaticMasks,
-      blockingVerifiedMasks,
-      frameAspect,
-    );
-    const batchResults =
-      batchItems.length > 0
-        ? verifyEvalRois(
-            frame,
-            batchItems.map((item) => item.candidate),
-          )
-        : [];
-
-    // 1. Update Tier 1 user-saved verified manual masks with camera-cut hysteresis / immediate scene-cut drop.
-    const verifiedManualIds = new Set<string>();
-    const verifiedManualTrackedIds = activeVerifiedManualEntries.map((entry) => entry.mask.id);
-    for (let i = 0; i < batchItems.length; i++) {
-      const item = batchItems[i]!;
-      if (item.kind !== "manual" || !item.manualMaskId) continue;
-      const res = batchResults[i];
-      if (res?.present) {
-        verifiedManualIds.add(item.manualMaskId);
-        if (res.boardRect && res.refinedRect && res.boardSide && res.kind) {
-          this.verifiedManualBoards.set(item.manualMaskId, {
-            rect: res.refinedRect,
-            boardRect: res.boardRect,
-            boardSide: res.boardSide,
-            kind: res.kind,
-            confidence: res.confidence,
-          });
-        }
-      }
-    }
-
-    const visibleVerifiedManualIds = this.verifiedManualTracker.update(
-      verifiedManualTrackedIds,
-      verifiedManualIds,
-      { immediateHide },
-    );
-    for (const id of Array.from(this.verifiedManualBoards.keys())) {
-      if (!visibleVerifiedManualIds.has(id)) {
-        this.verifiedManualBoards.delete(id);
-      }
-    }
-
-    let verifiedManualDropped = false;
-    for (const prevId of prevVisibleVerifiedIds) {
-      if (!visibleVerifiedManualIds.has(prevId)) {
-        verifiedManualDropped = true;
-        break;
-      }
-    }
-
-    const visibleManualMasks = this.deps.masks.selectVisibleManualMasks(
-      manualEntries,
-      true,
-      (id) => visibleVerifiedManualIds.has(id),
-    );
-
-    // 2. Collect Tier 2 (cached + active/hidden tracks) & Tier 3 (bundled) fast-path hits.
-    const suppressedAutoRects = this.deps.masks.getSuppressedAutoRects();
-    const fastAutoDetections: TemporalDetectionInput[] = [];
-
-    for (let i = 0; i < batchItems.length; i++) {
-      const item = batchItems[i]!;
-      if (item.kind === "manual") continue;
-      const res = batchResults[i];
-      if (!res?.present || !res.refinedRect || !res.boardSide || !res.kind) continue;
-
-      // Never emit an auto hit overlapping an active visible manual mask or suppressed rect.
-      if (
-        visibleManualMasks.some((m) => rectsOverlapForMaskDedupe(res.refinedRect!, m.rect)) ||
-        suppressedAutoRects.some((r) => rectsOverlapForMaskDedupe(res.refinedRect!, r))
-      ) {
-        continue;
-      }
-
-      // Deduplicate against earlier higher-priority fast-path hits on the same tick.
-      if (fastAutoDetections.some((d) => rectsOverlapForMaskDedupe(res.refinedRect!, d.rect))) {
-        continue;
-      }
-
-      fastAutoDetections.push({
-        rect: res.refinedRect,
-        confidence: res.confidence,
-        boardSide: res.boardSide,
-        kind: res.kind,
-        trusted: item.kind === "cached" || item.kind === "bundled",
-        ...(res.boardRect ? { boardRect: res.boardRect } : {}),
-      });
-    }
-
-    const fastPathConfirmed = verifiedManualIds.size > 0 || fastAutoDetections.length > 0;
     let trackerSnapshot = this.autoTracker.getSnapshot();
+    let visibleManualMasks: MaskDefinition[] = [];
+    let renderedAutoMasks: MaskDefinition[] = [];
+    let evalScanSkipped = false;
+    let sceneUpdated = false;
 
-    if (fastPathConfirmed) {
-      this.lastSceneSignature = sceneSig;
-      this.emptyScanStreak = 0;
-      this.emptySkipCounter = 0;
-      this.ticksSinceFullDiscovery += 1;
+    if (evalEnabled) {
+      // Priority 1/2/3 candidate ROI batch (single shared GrayFrame extraction, ~1-2 ms total).
+      // Strictly exclude hidden manual masks and currently unverified manual masks from blocking auto ROIs.
+      const manualEntries = this.deps.masks.getAllManualMasks();
+      const activeVerifiedManualEntries = manualEntries.filter(
+        (entry) => entry.verificationMode === "verified" && !entry.mask.hidden,
+      );
+      const blockingStaticMasks = manualEntries
+        .filter(
+          (entry) =>
+            entry.verificationMode === "static" &&
+            !entry.mask.hidden &&
+            (entry.scope === "session" || entry.variantIndex === 0),
+        )
+        .map((entry) => entry.mask);
 
-      // Measure scene changes strictly outside already-locked visible masks so a newly appearing
-      // 2nd/3rd board (e.g. tournament LIVE BOARD pop-in) wakes full-frame discovery promptly.
-      const lockedMaskRects: NormalizedRect[] = [
-        ...visibleManualMasks.map((m) => m.rect),
-        ...fastAutoDetections.map((d) => d.rect),
-      ];
-      const outsideScene = analyzeSceneChangeOutsideRects(prevSceneSig, sceneSig, lockedMaskRects);
-      const outsideSceneChange =
-        prevSceneSig !== null &&
-        (outsideScene.meanDelta >= OUTSIDE_SCENE_MEAN_DELTA ||
-          outsideScene.changedCells >= OUTSIDE_SCENE_CHANGED_CELLS);
-
-      const shouldProbeExtraBoards =
-        reason === "load" ||
-        reason === "seek" ||
-        reason === "wake" ||
-        verifiedManualDropped ||
-        outsideSceneChange ||
-        this.ticksSinceFullDiscovery >= MULTI_BOARD_DISCOVERY_INTERVAL;
-
-      let combinedDetections: TemporalDetectionInput[] = fastAutoDetections;
-      if (shouldProbeExtraBoards) {
-        this.ticksSinceFullDiscovery = 0;
-        const extraDiscovered = detectEvalBars(frame).filter(
-          (det) =>
-            !visibleManualMasks.some((m) => rectsOverlapForMaskDedupe(det.rect, m.rect)) &&
-            !suppressedAutoRects.some((r) => rectsOverlapForMaskDedupe(det.rect, r)) &&
-            !fastAutoDetections.some((d) => rectsOverlapForMaskDedupe(det.rect, d.rect)),
-        );
-        if (extraDiscovered.length > 0) {
-          combinedDetections = [...fastAutoDetections, ...extraDiscovered];
+      const prevVisibleVerifiedIds = new Set<string>();
+      const blockingVerifiedMasks: MaskDefinition[] = [];
+      for (const entry of activeVerifiedManualEntries) {
+        if (this.verifiedManualTracker.isVisible(entry.mask.id)) {
+          prevVisibleVerifiedIds.add(entry.mask.id);
+          if (!immediateHide) {
+            blockingVerifiedMasks.push(entry.mask);
+          }
         }
       }
 
-      trackerSnapshot = this.autoTracker.update(combinedDetections, {
-        immediateHide,
-      });
-    } else {
-      // No candidate ROI verified -> full-frame discovery fallback (throttled on prolonged non-board scenes).
-      const hasLockedOrPending =
-        trackerSnapshot.activeBars.length > 0 ||
-        trackerSnapshot.candidateCount > 0 ||
-        visibleVerifiedManualIds.size > 0 ||
-        verifiedManualDropped;
+      const batchItems = this.buildFastPathRoiBatch(
+        activeVerifiedManualEntries,
+        blockingStaticMasks,
+        blockingVerifiedMasks,
+        frameAspect,
+      );
+      const batchResults =
+        batchItems.length > 0
+          ? verifyEvalRois(
+              frame,
+              batchItems.map((item) => item.candidate),
+            )
+          : [];
 
-      const skipLimit =
-        !isImmediateTrigger && !hasLockedOrPending
-          ? this.emptyScanStreak >= 16
-            ? 3
-            : this.emptyScanStreak >= 6
-              ? 1
-              : 0
-          : 0;
-
-      if (skipLimit > 0 && this.emptySkipCounter < skipLimit) {
-        // Never overwrite lastSceneSignature on skipped ticks so gradual crossfades accumulate delta.
-        this.emptySkipCounter += 1;
-        return;
+      // 1. Update Tier 1 user-saved verified manual masks with camera-cut hysteresis / immediate scene-cut drop.
+      const verifiedManualIds = new Set<string>();
+      const verifiedManualTrackedIds = activeVerifiedManualEntries.map((entry) => entry.mask.id);
+      for (let i = 0; i < batchItems.length; i++) {
+        const item = batchItems[i]!;
+        if (item.kind !== "manual" || !item.manualMaskId) continue;
+        const res = batchResults[i];
+        if (res?.present) {
+          verifiedManualIds.add(item.manualMaskId);
+          if (res.boardRect && res.refinedRect && res.boardSide && res.kind) {
+            this.verifiedManualBoards.set(item.manualMaskId, {
+              rect: res.refinedRect,
+              boardRect: res.boardRect,
+              boardSide: res.boardSide,
+              kind: res.kind,
+              confidence: res.confidence,
+            });
+          }
+        }
       }
 
-      this.lastSceneSignature = sceneSig;
-      this.emptySkipCounter = 0;
-      this.ticksSinceFullDiscovery = 0;
+      const visibleVerifiedManualIds = this.verifiedManualTracker.update(
+        verifiedManualTrackedIds,
+        verifiedManualIds,
+        { immediateHide },
+      );
+      for (const id of Array.from(this.verifiedManualBoards.keys())) {
+        if (!visibleVerifiedManualIds.has(id)) {
+          this.verifiedManualBoards.delete(id);
+        }
+      }
 
-      const discovered = detectEvalBars(frame).filter(
-        (det) =>
-          !visibleManualMasks.some((m) => rectsOverlapForMaskDedupe(det.rect, m.rect)) &&
-          !suppressedAutoRects.some((r) => rectsOverlapForMaskDedupe(det.rect, r)),
+      let verifiedManualDropped = false;
+      for (const prevId of prevVisibleVerifiedIds) {
+        if (!visibleVerifiedManualIds.has(prevId)) {
+          verifiedManualDropped = true;
+          break;
+        }
+      }
+
+      visibleManualMasks = this.deps.masks.selectVisibleManualMasks(
+        manualEntries,
+        true,
+        (id) => visibleVerifiedManualIds.has(id),
       );
 
-      trackerSnapshot = this.autoTracker.update(discovered, {
-        immediateLock: false,
-        immediateHide,
-      });
+      // 2. Collect Tier 2 (cached + active/hidden tracks) & Tier 3 (bundled) fast-path hits.
+      const suppressedAutoRects = this.deps.masks.getSuppressedAutoRects();
+      const fastAutoDetections: TemporalDetectionInput[] = [];
 
-      if (discovered.length > 0) {
-        this.emptyScanStreak = 0;
-      } else {
-        this.emptyScanStreak += 1;
+      for (let i = 0; i < batchItems.length; i++) {
+        const item = batchItems[i]!;
+        if (item.kind === "manual") continue;
+        const res = batchResults[i];
+        if (!res?.present || !res.refinedRect || !res.boardSide || !res.kind) continue;
+
+        // Never emit an auto hit overlapping an active visible manual mask or suppressed rect.
+        if (
+          visibleManualMasks.some((m) => rectsOverlapForMaskDedupe(res.refinedRect!, m.rect)) ||
+          suppressedAutoRects.some((r) => rectsOverlapForMaskDedupe(res.refinedRect!, r))
+        ) {
+          continue;
+        }
+
+        // Deduplicate against earlier higher-priority fast-path hits on the same tick (0-1 per board).
+        if (
+          fastAutoDetections.some(
+            (d) =>
+              rectsOverlapForMaskDedupe(res.refinedRect!, d.rect) ||
+              (res.boardRect && d.boardRect && areSameBoardRects(res.boardRect, d.boardRect)),
+          )
+        ) {
+          continue;
+        }
+
+        fastAutoDetections.push({
+          rect: res.refinedRect,
+          confidence: res.confidence,
+          boardSide: res.boardSide,
+          kind: res.kind,
+          trusted: item.kind === "cached" || item.kind === "bundled",
+          ...(res.boardRect ? { boardRect: res.boardRect } : {}),
+        });
       }
+
+      const fastPathConfirmed = verifiedManualIds.size > 0 || fastAutoDetections.length > 0;
+
+      if (fastPathConfirmed) {
+        sceneUpdated = true;
+        this.emptyScanStreak = 0;
+        this.emptySkipCounter = 0;
+        this.ticksSinceFullDiscovery += 1;
+
+        // Measure scene changes strictly outside already-locked visible masks so a newly appearing
+        // 2nd/3rd board (e.g. tournament LIVE BOARD pop-in) wakes full-frame discovery promptly.
+        const lockedMaskRects: NormalizedRect[] = [
+          ...visibleManualMasks.map((m) => m.rect),
+          ...fastAutoDetections.map((d) => d.rect),
+        ];
+        const outsideScene = analyzeSceneChangeOutsideRects(prevSceneSig, sceneSig, lockedMaskRects);
+        const outsideSceneChange =
+          prevSceneSig !== null &&
+          (outsideScene.meanDelta >= OUTSIDE_SCENE_MEAN_DELTA ||
+            outsideScene.changedCells >= OUTSIDE_SCENE_CHANGED_CELLS);
+
+        const shouldProbeExtraBoards =
+          reason === "load" ||
+          reason === "seek" ||
+          reason === "wake" ||
+          verifiedManualDropped ||
+          outsideSceneChange ||
+          this.ticksSinceFullDiscovery >= MULTI_BOARD_DISCOVERY_INTERVAL;
+
+        let combinedDetections: TemporalDetectionInput[] = fastAutoDetections;
+        if (shouldProbeExtraBoards) {
+          this.ticksSinceFullDiscovery = 0;
+          const extraDiscovered = detectEvalBars(frame).filter(
+            (det) =>
+              !visibleManualMasks.some((m) => rectsOverlapForMaskDedupe(det.rect, m.rect)) &&
+              !suppressedAutoRects.some((r) => rectsOverlapForMaskDedupe(det.rect, r)) &&
+              !fastAutoDetections.some(
+                (d) =>
+                  rectsOverlapForMaskDedupe(det.rect, d.rect) ||
+                  (det.boardRect && d.boardRect && areSameBoardRects(det.boardRect, d.boardRect)),
+              ),
+          );
+          if (extraDiscovered.length > 0) {
+            combinedDetections = [...fastAutoDetections, ...extraDiscovered];
+          }
+        }
+
+        trackerSnapshot = this.autoTracker.update(combinedDetections, {
+          immediateHide,
+        });
+      } else {
+        // No candidate ROI verified -> full-frame discovery fallback (throttled on prolonged non-board scenes).
+        const hasLockedOrPending =
+          trackerSnapshot.activeBars.length > 0 ||
+          trackerSnapshot.candidateCount > 0 ||
+          visibleVerifiedManualIds.size > 0 ||
+          verifiedManualDropped;
+
+        const skipLimit =
+          !isImmediateTrigger && !hasLockedOrPending
+            ? this.emptyScanStreak >= 16
+              ? 3
+              : this.emptyScanStreak >= 6
+                ? 1
+                : 0
+            : 0;
+
+        if (skipLimit > 0 && this.emptySkipCounter < skipLimit) {
+          // Never overwrite lastSceneSignature on skipped ticks so gradual crossfades accumulate delta.
+          this.emptySkipCounter += 1;
+          evalScanSkipped = true;
+          if (!boardEnabled) {
+            return;
+          }
+        } else {
+          sceneUpdated = true;
+          this.emptySkipCounter = 0;
+          this.ticksSinceFullDiscovery = 0;
+
+          const discovered = detectEvalBars(frame).filter(
+            (det) =>
+              !visibleManualMasks.some((m) => rectsOverlapForMaskDedupe(det.rect, m.rect)) &&
+              !suppressedAutoRects.some((r) => rectsOverlapForMaskDedupe(det.rect, r)),
+          );
+
+          trackerSnapshot = this.autoTracker.update(discovered, {
+            immediateLock: false,
+            immediateHide,
+          });
+
+          if (discovered.length > 0) {
+            this.emptyScanStreak = 0;
+          } else {
+            this.emptyScanStreak += 1;
+          }
+        }
+      }
+
+      if (!evalScanSkipped) {
+        renderedAutoMasks = this.deps.masks.applyAutoBars(
+          trackerSnapshot.activeBars,
+          visibleManualMasks,
+          this.deps.getSettings(),
+        );
+      } else {
+        renderedAutoMasks = this.deps.masks.getVisibleAutoMasks(visibleManualMasks, true);
+      }
+    } else {
+      visibleManualMasks = this.deps.masks.getVisibleManualMasks(false, () => false);
+      renderedAutoMasks = [];
     }
 
-    // 3. Apply locked tracks strictly against visible manual masks (keeping muted slots tracked for restore).
-    const renderedAutoMasks = this.deps.masks.applyAutoBars(
-      trackerSnapshot.activeBars,
-      visibleManualMasks,
-      this.deps.getSettings(),
-    );
-    this.refreshPrimaryBoardRect(trackerSnapshot.activeBars);
+    // 3. Resolve primary chessboard rect (preferring eval-bar associated boardRect when locked,
+    //    falling back to temporally confirmed standalone detectChessboards() when 0 eval bars exist)
+    //    and verify any manualBoardRect for scene-cut fail-safe.
+    let boardScanSkipped = false;
+    let standaloneSnapshot = this.standaloneBoardTracker.getSnapshot();
+    const evalBoardTracks = evalEnabled ? this.collectEvalBoardTracks(trackerSnapshot.activeBars) : [];
+
+    if (boardEnabled) {
+      let cachedGray: GrayFrame | null = null;
+      const getGray = (): GrayFrame => {
+        if (!cachedGray) {
+          cachedGray = extractGrayFrame(frame);
+        }
+        return cachedGray;
+      };
+
+      const prevPrimaryBoardRect = this.primaryBoardRect;
+      const prevPrimaryBoardSource = this.primaryBoardSource;
+
+      // Measure luminance change strictly inside the previously locked chessboard so external
+      // webcam/overlay motion does not falsely drop Board Focus, while real camera cuts drop in 1 tick.
+      const boardRegionDelta =
+        this.lastVerifiedBoardRect && this.lastVerifiedBoardSignature
+          ? computeSceneDelta(
+              this.lastVerifiedBoardSignature,
+              computeRectLumaSignature(getGray(), this.lastVerifiedBoardRect),
+            )
+          : null;
+      const boardSceneCut =
+        boardRegionDelta !== null ? boardRegionDelta >= BOARD_SCENE_CUT_DELTA : largeSceneChange;
+      const boardImmediateHide = isSeek || isWake || boardSceneCut;
+
+      const manualBoardRect = this.deps.masks.getEffectiveManualBoardRect();
+      let checkedManualBoard = false;
+      if (manualBoardRect) {
+        const key = rectKey(manualBoardRect);
+        if (this.manualBoardKey !== key) {
+          this.manualBoardKey = key;
+          this.manualBoardVerificationMode = "unprobed";
+          this.manualBoardVisible = true;
+          this.manualBoardMissedTicks = 0;
+          this.lastVerifiedManualBoardSignature = null;
+        }
+        if (this.manualBoardVerificationMode !== "static") {
+          checkedManualBoard = true;
+          const verifiedManualBoard = verifyChessboardAtOrInsideRoi(getGray(), manualBoardRect);
+          if (verifiedManualBoard) {
+            this.manualBoardVerificationMode = "verified";
+            this.manualBoardVisible = true;
+            this.manualBoardMissedTicks = 0;
+            this.lastVerifiedManualBoardSignature = computeRectLumaSignature(
+              getGray(),
+              manualBoardRect,
+            );
+            sceneUpdated = true;
+          } else if (this.manualBoardVerificationMode === "verified") {
+            const manualBoardDelta = this.lastVerifiedManualBoardSignature
+              ? computeSceneDelta(
+                  this.lastVerifiedManualBoardSignature,
+                  computeRectLumaSignature(getGray(), manualBoardRect),
+                )
+              : null;
+            const manualBoardSceneCut =
+              manualBoardDelta !== null
+                ? manualBoardDelta >= BOARD_SCENE_CUT_DELTA
+                : largeSceneChange;
+            const manualImmediateHide = isSeek || isWake || manualBoardSceneCut;
+            this.manualBoardMissedTicks += 1;
+            if (
+              manualImmediateHide ||
+              this.manualBoardMissedTicks >= STANDALONE_BOARD_HIDE_AFTER_MISSED_TICKS
+            ) {
+              this.manualBoardVisible = false;
+            }
+            sceneUpdated = true;
+          }
+        }
+      } else if (this.manualBoardKey !== null) {
+        this.clearManualBoardVerification();
+      }
+
+      if (evalBoardTracks.length > 0) {
+        this.primaryBoardRect = selectPrimaryBoardRect(evalBoardTracks, this.primaryBoardRect);
+        if (this.primaryBoardRect) {
+          this.primaryBoardSource = "eval";
+          this.lastLockedBoardRect = this.primaryBoardRect;
+          this.standaloneBoardTracker.rememberLockedBoard(this.primaryBoardRect);
+          this.autoTracker.rememberLockedBoard(this.primaryBoardRect);
+          this.lastVerifiedBoardRect = this.primaryBoardRect;
+          this.lastVerifiedBoardSignature = computeRectLumaSignature(
+            getGray(),
+            this.primaryBoardRect,
+          );
+          this.lastCutBoardSignature = null;
+        } else {
+          this.primaryBoardSource = null;
+          this.lastVerifiedBoardRect = null;
+          this.lastVerifiedBoardSignature = null;
+        }
+        if (
+          standaloneSnapshot.activeBoards.length > 0 ||
+          standaloneSnapshot.candidateCount > 0 ||
+          standaloneSnapshot.hiddenCount > 0
+        ) {
+          this.standaloneBoardTracker.reset();
+          standaloneSnapshot = this.standaloneBoardTracker.getSnapshot();
+        }
+        this.boardEmptyScanStreak = 0;
+        this.boardEmptySkipCounter = 0;
+      } else {
+        // If an eval-bar-backed board just lost its eval bar while pixels inside the board show
+        // no camera cut, seamlessly adopt it into standaloneBoardTracker so fast-path verification
+        // keeps Board Focus locked with zero 1-tick candidate blink.
+        if (
+          prevPrimaryBoardSource === "eval" &&
+          prevPrimaryBoardRect !== null &&
+          !boardImmediateHide
+        ) {
+          this.standaloneBoardTracker.adoptLockedBoard(prevPrimaryBoardRect);
+          standaloneSnapshot = this.standaloneBoardTracker.getSnapshot();
+        }
+
+        // Standalone chessboard detection when zero eval bars are locked.
+        const trackedCandidates = this.standaloneBoardTracker.getTrackedCandidates();
+        const fastBoards: ChessboardDetection[] = [];
+        for (const cand of trackedCandidates) {
+          const verified = verifyChessboardRoi(getGray(), cand.rect);
+          if (verified) {
+            fastBoards.push(verified);
+          }
+        }
+
+        if (fastBoards.length > 0) {
+          sceneUpdated = true;
+          this.boardEmptyScanStreak = 0;
+          this.boardEmptySkipCounter = 0;
+          standaloneSnapshot = this.standaloneBoardTracker.update(fastBoards, {
+            immediateHide: boardImmediateHide,
+          });
+        } else {
+          const hasLockedOrPendingBoard =
+            standaloneSnapshot.activeBoards.length > 0 || standaloneSnapshot.candidateCount > 0;
+          const boardSkipLimit =
+            !isImmediateTrigger && !hasLockedOrPendingBoard
+              ? this.boardEmptyScanStreak >= 16
+                ? 3
+                : this.boardEmptyScanStreak >= 6
+                  ? 1
+                  : 0
+              : 0;
+
+          if (boardSkipLimit > 0 && this.boardEmptySkipCounter < boardSkipLimit) {
+            this.boardEmptySkipCounter += 1;
+            boardScanSkipped = true;
+          } else {
+            sceneUpdated = true;
+            this.boardEmptySkipCounter = 0;
+            const detectedBoards = detectChessboards(getGray());
+            standaloneSnapshot = this.standaloneBoardTracker.update(detectedBoards, {
+              immediateHide: boardImmediateHide,
+            });
+            if (detectedBoards.length > 0) {
+              this.boardEmptyScanStreak = 0;
+            } else {
+              this.boardEmptyScanStreak += 1;
+            }
+          }
+        }
+
+        this.primaryBoardRect = selectPrimaryStandaloneBoardRect(
+          standaloneSnapshot.activeBoards,
+          this.primaryBoardRect,
+        );
+        if (this.primaryBoardRect) {
+          this.primaryBoardSource = "standalone";
+          this.lastLockedBoardRect = this.primaryBoardRect;
+          this.autoTracker.rememberLockedBoard(this.primaryBoardRect);
+          this.lastCutBoardSignature = null;
+          // Only refresh the verified board luminance anchor when the board was actively confirmed
+          // on this tick, so gradual scene fades across missed ticks accumulate delta reliably.
+          const activelyVerified = standaloneSnapshot.activeBoards.some(
+            (board) => board.missedTicks === 0,
+          );
+          if (activelyVerified || this.lastVerifiedBoardSignature === null) {
+            this.lastVerifiedBoardRect = this.primaryBoardRect;
+            this.lastVerifiedBoardSignature = computeRectLumaSignature(
+              getGray(),
+              this.primaryBoardRect,
+            );
+          }
+        } else {
+          this.primaryBoardSource = null;
+          this.lastVerifiedBoardRect = null;
+          this.lastVerifiedBoardSignature = null;
+        }
+      }
+
+      // Record a lightweight anchor signature over the previously locked board rect while
+      // Board Focus is hidden during a camera cut so the 180ms probe wakes immediately on return.
+      const cutWatchRect =
+        manualBoardRect &&
+        this.manualBoardVerificationMode === "verified" &&
+        !this.manualBoardVisible
+          ? manualBoardRect
+          : !this.primaryBoardRect && this.lastLockedBoardRect
+            ? this.lastLockedBoardRect
+            : null;
+      if (cutWatchRect) {
+        this.lastCutBoardSignature = computeRectLumaSignature(getGray(), cutWatchRect);
+      } else {
+        this.lastCutBoardSignature = null;
+      }
+
+      if ((evalScanSkipped || !evalEnabled) && boardScanSkipped && !checkedManualBoard) {
+        return;
+      }
+    } else {
+      if (
+        standaloneSnapshot.activeBoards.length > 0 ||
+        standaloneSnapshot.candidateCount > 0 ||
+        standaloneSnapshot.hiddenCount > 0
+      ) {
+        this.standaloneBoardTracker.reset();
+      }
+      this.boardEmptyScanStreak = 0;
+      this.boardEmptySkipCounter = 0;
+      this.primaryBoardRect = selectPrimaryBoardRect(evalBoardTracks, this.primaryBoardRect);
+      this.primaryBoardSource = this.primaryBoardRect ? "eval" : null;
+      this.lastVerifiedBoardRect = null;
+      this.lastVerifiedBoardSignature = null;
+    }
+
+    if (sceneUpdated) {
+      this.lastSceneSignature = sceneSig;
+    }
 
     // 4. Persist newly locked auto-detected ROIs into storage.local when changed.
-    if (trackerSnapshot.activeBars.length > 0) {
+    if (evalEnabled && !evalScanSkipped && trackerSnapshot.activeBars.length > 0) {
       this.maybePersistLockedRois(trackerSnapshot.activeBars, frameAspect);
     }
 
@@ -585,21 +976,29 @@ export class CvRuntimeSession {
     // 6. Schedule a single 200 ms fast-confirm probe while playing when a candidate awaits lockTicks: 2
     //    or a locked track has missedTicks === 1; or schedule a single paused confirmation tick when paused.
     const isPlaying = !video.paused && !video.ended && video.readyState >= 2;
-    const needsFastConfirm =
-      trackerSnapshot.candidateCount > 0 ||
-      trackerSnapshot.activeBars.some((bar) => bar.missedTicks === 1);
+    const evalNeedsFastConfirm =
+      evalEnabled &&
+      (trackerSnapshot.candidateCount > 0 ||
+        trackerSnapshot.activeBars.some((bar) => bar.missedTicks === 1));
+    const boardNeedsFastConfirm = boardEnabled && standaloneSnapshot.candidateCount > 0;
+    const needsFastConfirm = evalNeedsFastConfirm || boardNeedsFastConfirm;
+    const pausedNeedsConfirm =
+      (evalEnabled && trackerSnapshot.candidateCount > 0) ||
+      (boardEnabled && standaloneSnapshot.candidateCount > 0);
 
     if (isPlaying && needsFastConfirm && !this.deps.isDegraded()) {
       this.scheduleFastConfirmTimer();
     } else if (
       video.paused &&
       !video.ended &&
-      trackerSnapshot.candidateCount > 0 &&
+      pausedNeedsConfirm &&
       this.retryTimer === null &&
       this.cvTimer === null
     ) {
       this.scheduleRetryTimer(PAUSED_CONFIRM_DELAY_MS);
     }
+
+    this.syncBoardFocusProbeTimer(isPlaying);
   }
 
   buildFastPathRoiBatch(
@@ -690,7 +1089,7 @@ export class CvRuntimeSession {
     return items;
   }
 
-  private refreshPrimaryBoardRect(activeBars: readonly TrackedEvalBar[]): void {
+  private collectEvalBoardTracks(activeBars: readonly TrackedEvalBar[]): TrackedEvalBar[] {
     const boardTracks: TrackedEvalBar[] = activeBars.slice();
     for (const [id, info] of this.verifiedManualBoards) {
       boardTracks.push({
@@ -704,7 +1103,36 @@ export class CvRuntimeSession {
         missedTicks: 0,
       });
     }
-    this.primaryBoardRect = selectPrimaryBoardRect(boardTracks, this.primaryBoardRect);
+    return boardTracks;
+  }
+
+  private refreshPrimaryBoardRect(activeBars: readonly TrackedEvalBar[]): void {
+    const evalBoardTracks = this.collectEvalBoardTracks(activeBars);
+    if (evalBoardTracks.length > 0) {
+      this.primaryBoardRect = selectPrimaryBoardRect(evalBoardTracks, this.primaryBoardRect);
+      this.primaryBoardSource = this.primaryBoardRect ? "eval" : null;
+      if (!this.primaryBoardRect) {
+        this.lastVerifiedBoardRect = null;
+        this.lastVerifiedBoardSignature = null;
+      }
+      return;
+    }
+    if (this.isBoardDetectEffective()) {
+      this.primaryBoardRect = selectPrimaryStandaloneBoardRect(
+        this.standaloneBoardTracker.getSnapshot().activeBoards,
+        this.primaryBoardRect,
+      );
+      this.primaryBoardSource = this.primaryBoardRect ? "standalone" : null;
+      if (!this.primaryBoardRect) {
+        this.lastVerifiedBoardRect = null;
+        this.lastVerifiedBoardSignature = null;
+      }
+      return;
+    }
+    this.primaryBoardRect = null;
+    this.primaryBoardSource = null;
+    this.lastVerifiedBoardRect = null;
+    this.lastVerifiedBoardSignature = null;
   }
 
   private maybePersistLockedRois(bars: readonly TrackedEvalBar[], frameAspect: number): void {
@@ -739,6 +1167,106 @@ export class CvRuntimeSession {
     if (this.fastConfirmTimer !== null) {
       window.clearTimeout(this.fastConfirmTimer);
       this.fastConfirmTimer = null;
+    }
+  }
+
+  private clearBoardFocusProbeTimer(): void {
+    if (this.boardFocusProbeTimer !== null) {
+      window.clearInterval(this.boardFocusProbeTimer);
+      this.boardFocusProbeTimer = null;
+    }
+  }
+
+  private getBoardFocusWatchTarget(): { rect: NormalizedRect; sig: Uint8Array } | null {
+    const manualBoardRect = this.deps.masks.getEffectiveManualBoardRect();
+    if (
+      manualBoardRect &&
+      this.manualBoardKey === rectKey(manualBoardRect) &&
+      this.manualBoardVerificationMode === "verified"
+    ) {
+      if (this.manualBoardVisible && this.lastVerifiedManualBoardSignature) {
+        return { rect: manualBoardRect, sig: this.lastVerifiedManualBoardSignature };
+      }
+      if (!this.manualBoardVisible && this.lastCutBoardSignature) {
+        return { rect: manualBoardRect, sig: this.lastCutBoardSignature };
+      }
+      return null;
+    }
+
+    if (this.primaryBoardRect && this.lastVerifiedBoardRect && this.lastVerifiedBoardSignature) {
+      return { rect: this.lastVerifiedBoardRect, sig: this.lastVerifiedBoardSignature };
+    }
+
+    if (!this.primaryBoardRect && this.lastLockedBoardRect && this.lastCutBoardSignature) {
+      return { rect: this.lastLockedBoardRect, sig: this.lastCutBoardSignature };
+    }
+
+    return null;
+  }
+
+  private syncBoardFocusProbeTimer(isPlaying: boolean): void {
+    const shouldProbe =
+      isPlaying &&
+      this.isBoardDetectEffective() &&
+      document.visibilityState === "visible" &&
+      !this.deps.isSelectionActive() &&
+      !this.deps.isDegraded() &&
+      this.getBoardFocusWatchTarget() !== null;
+
+    if (!shouldProbe) {
+      this.clearBoardFocusProbeTimer();
+      return;
+    }
+
+    if (this.boardFocusProbeTimer === null) {
+      this.boardFocusProbeTimer = window.setInterval(() => {
+        this.runBoardFocusSceneProbe();
+      }, BOARD_FOCUS_PROBE_INTERVAL_MS);
+    }
+  }
+
+  private runBoardFocusSceneProbe(): void {
+    if (
+      !this.isBoardDetectEffective() ||
+      document.visibilityState !== "visible" ||
+      this.deps.isSelectionActive() ||
+      this.deps.isDegraded()
+    ) {
+      this.clearBoardFocusProbeTimer();
+      return;
+    }
+
+    const target = this.getBoardFocusWatchTarget();
+    if (!target) {
+      this.clearBoardFocusProbeTimer();
+      return;
+    }
+
+    const observedVideo = this.deps.getObservedVideo();
+    const adapterVideo = this.deps.getAdapterVideo();
+    const video = adapterVideo && adapterVideo.isConnected ? adapterVideo : observedVideo;
+    if (
+      !video ||
+      !video.isConnected ||
+      video.paused ||
+      video.ended ||
+      video.readyState < 2 ||
+      video.videoWidth <= 0 ||
+      video.videoHeight <= 0
+    ) {
+      this.clearBoardFocusProbeTimer();
+      return;
+    }
+
+    const capture = this.deps.captureCvFrame(video);
+    if (capture.status !== "ok") {
+      return;
+    }
+
+    const nextSig = computeRectLumaSignature(capture.buffer, target.rect);
+    const delta = computeSceneDelta(target.sig, nextSig);
+    if (delta >= BOARD_SCENE_CUT_DELTA) {
+      this.runTick("timer", capture.buffer);
     }
   }
 

@@ -74,12 +74,9 @@ function registerPopupDomV110(dom: InstalledMockDom): void {
   register("span", "kb-platform-tag");
   register("span", "kb-channel-name");
   register("span", "kb-mode-tag");
-  register("button", "kb-rule-toggle");
+  register("label", "kb-rule-label");
+  register("select", "kb-channel-rule", { value: "default" });
   register("div", "kb-context-subline");
-  register("div", "kb-channel-rule-row");
-  register("input", "kb-rule-default", { type: "radio", name: "channel-rule", value: "auto" });
-  register("input", "kb-rule-allow", { type: "radio", name: "channel-rule", value: "allow" });
-  register("input", "kb-rule-block", { type: "radio", name: "channel-rule", value: "block" });
 
   const banner = register("div", "kb-status-banner");
   const bannerIcon = register("svg", "kb-banner-icon");
@@ -349,6 +346,11 @@ describe("v1.1.0 Stage 4: Popup & Options Redesign", () => {
       expect(banner.hidden).toBe(true);
       expect(modeTag.textContent).toBe("Smart Auto");
 
+      // Context Strip renders clean display name without clipped (@handle), preserving full tooltip in title.
+      const channelName = activeDom.elementsById.get("kb-channel-name")!;
+      expect(channelName.textContent).toBe("GothamChess");
+      expect(channelName.title).toBe("GothamChess (@gothamchess)");
+
       // Click Pause -> Paused state: amber dot, primary blue Resume, muted disabled + Add Mask, amber banner.
       headerBtn.dispatch("click");
       await vi.waitFor(() => {
@@ -365,7 +367,7 @@ describe("v1.1.0 Stage 4: Popup & Options Redesign", () => {
       expect(bannerText.textContent).toBe("Paused for this video");
 
       // Paused visual restraint: secondary workspace sections muted to opacity 0.56 via .kb-paused-muted
-      expect(activeDom.elementsById.get("kb-rule-toggle")!.classList.contains("kb-paused-muted")).toBe(true);
+      expect(activeDom.elementsById.get("kb-channel-rule")!.classList.contains("kb-paused-muted")).toBe(true);
       expect(activeDom.elementsById.get("kb-layout-controls")!.classList.contains("kb-paused-muted")).toBe(true);
       expect(activeDom.elementsById.get("kb-masks-bar")!.classList.contains("kb-paused-muted")).toBe(true);
       expect(activeDom.elementsById.get("kb-copy-code")!.classList.contains("kb-paused-muted")).toBe(true);
@@ -379,7 +381,7 @@ describe("v1.1.0 Stage 4: Popup & Options Redesign", () => {
       expect(banner.hidden).toBe(true);
       expect(addBtn.classList.contains("kb-btn--primary")).toBe(true);
       expect(addBtn.disabled).toBe(false);
-      expect(activeDom.elementsById.get("kb-rule-toggle")!.classList.contains("kb-paused-muted")).toBe(false);
+      expect(activeDom.elementsById.get("kb-channel-rule")!.classList.contains("kb-paused-muted")).toBe(false);
       expect(activeDom.elementsById.get("kb-toggles-section")!.classList.contains("kb-paused-muted")).toBe(false);
 
       // Dormant non-chess state: muted slate dot, ghost Activate, primary blue + Add Mask, subline text.
@@ -389,6 +391,8 @@ describe("v1.1.0 Stage 4: Popup & Options Redesign", () => {
         initialStatus: buildSamplePageStatus({
           state: "dormant_non_chess",
           activationReason: "smart_auto_dormant",
+          channelId: "@handleonly",
+          channelDisplayName: null,
           masks: [],
           maskCount: 0,
           autoDetectActive: false,
@@ -401,6 +405,10 @@ describe("v1.1.0 Stage 4: Popup & Options Redesign", () => {
       const dHeaderBtn = activeDom.elementsById.get("kb-toggle-active")!;
       const dAddBtn = activeDom.elementsById.get("kb-add-mask")!;
       const dSubline = activeDom.elementsById.get("kb-context-subline")!;
+      const dChannelName = activeDom.elementsById.get("kb-channel-name")!;
+
+      expect(dChannelName.textContent).toBe("@handleonly");
+      expect(dChannelName.title).toBe("@handleonly");
 
       expect(dDot.classList.contains("kb-status-dot--dormant")).toBe(true);
       expect(dHeaderBtn.textContent).toBe("Activate");
@@ -408,7 +416,7 @@ describe("v1.1.0 Stage 4: Popup & Options Redesign", () => {
       expect(dAddBtn.classList.contains("kb-btn--primary")).toBe(true);
       expect(dAddBtn.disabled).toBe(false);
       expect(dSubline.hidden).toBe(false);
-      expect(dSubline.textContent).toBe("Dormant · Non-chess video");
+      expect(dSubline.textContent).toBe("Dormant · Non-chess");
 
       // Globally disabled state: muted dot, Enable primary button -> sends KB_UPDATE_SETTINGS({ enabled: true }).
       activeDom.dispatchWindowEvent("pagehide");
@@ -451,9 +459,14 @@ describe("v1.1.0 Stage 4: Popup & Options Redesign", () => {
       ).toBe(true);
     });
 
-    it("demotes channel Rule into a collapsed disclosure chip that toggles #kb-channel-rule-row and auto-updates its label", async () => {
+    it("renders channel Rule as a compact native <select> (#kb-channel-rule) that switches Default/Always/Ignore cleanly", async () => {
       const harness = mountPopupHarness({
-        initialStatus: buildSamplePageStatus({ channelRule: null }),
+        initialStatus: buildSamplePageStatus({
+          channelRule: null,
+          masks: [{ id: "auto:t1", role: "eval", style: "sampled", scope: "auto" }],
+          maskCount: 1,
+          autoMaskCount: 1,
+        }),
         onMessage: (msg, getStatus, setStatus) => {
           const cur = getStatus()!;
           if (msg.type === "KB_SET_CHANNEL_RULE") {
@@ -468,46 +481,118 @@ describe("v1.1.0 Stage 4: Popup & Options Redesign", () => {
 
       await initPopupView();
 
-      const ruleToggle = activeDom.elementsById.get("kb-rule-toggle")!;
-      const ruleRow = activeDom.elementsById.get("kb-channel-rule-row")!;
-      const radioDefault = activeDom.elementsById.get("kb-rule-default")!;
-      const radioAllow = activeDom.elementsById.get("kb-rule-allow")!;
-      const radioBlock = activeDom.elementsById.get("kb-rule-block")!;
+      const ruleLabel = activeDom.elementsById.get("kb-rule-label")!;
+      const ruleSelect = activeDom.elementsById.get("kb-channel-rule")!;
+      const subline = activeDom.elementsById.get("kb-context-subline")!;
 
-      // Collapsed by default
-      expect(ruleToggle.hidden).toBe(false);
-      expect(ruleToggle.textContent).toBe("Rule: Default ▾");
-      expect(ruleToggle.getAttribute("aria-expanded")).toBe("false");
-      expect(ruleRow.hidden).toBe(true);
+      // Default state: Rule label & compact select visible, concise tooltip, subline hidden.
+      expect(ruleLabel.hidden).toBe(false);
+      expect(ruleSelect.hidden).toBe(false);
+      expect(ruleSelect.value).toBe("default");
+      expect(ruleSelect.title).toBe("Channel activation rule");
+      expect(ruleSelect.classList.contains("kb-rule-select--allow")).toBe(false);
+      expect(ruleSelect.classList.contains("kb-rule-select--block")).toBe(false);
+      expect(subline.hidden).toBe(true);
 
-      // Click chip -> reveals #kb-channel-rule-row
-      ruleToggle.dispatch("click");
-      expect(ruleToggle.getAttribute("aria-expanded")).toBe("true");
-      expect(ruleRow.hidden).toBe(false);
-
-      // Select Always -> sends KB_SET_CHANNEL_RULE("allow") & updates chip label
-      radioDefault.checked = false;
-      radioAllow.checked = true;
-      radioAllow.dispatch("change");
+      // Select Always via mouse pointer -> sends KB_SET_CHANNEL_RULE("allow"), blurs cleanly, keeps subline hidden (zero height shift).
+      const blurSpy = vi.spyOn(ruleSelect, "blur");
+      ruleSelect.dispatch("pointerdown");
+      ruleSelect.value = "allow";
+      ruleSelect.dispatch("change");
       await vi.waitFor(() => {
-        expect(ruleToggle.textContent).toBe("Rule: Always ▾");
+        expect(ruleSelect.classList.contains("kb-rule-select--allow")).toBe(true);
       });
+      expect(blurSpy).toHaveBeenCalledTimes(1);
+      expect(subline.hidden).toBe(true);
+      expect(
+        harness.sentMessages.some((m) => m.type === "KB_SET_CHANNEL_RULE" && m.rule === "allow"),
+      ).toBe(true);
 
-      // Select Ignore -> updates chip label
-      radioAllow.checked = false;
-      radioBlock.checked = true;
-      radioBlock.dispatch("change");
+      // Keyboard selection (no pointerdown) preserves focus without calling blur().
+      ruleSelect.dispatch("keydown", { key: "ArrowDown" });
+      ruleSelect.value = "block";
+      ruleSelect.dispatch("change");
       await vi.waitFor(() => {
-        expect(ruleToggle.textContent).toBe("Rule: Ignore ▾");
+        expect(ruleSelect.classList.contains("kb-rule-select--block")).toBe(true);
       });
+      expect(blurSpy).toHaveBeenCalledTimes(1);
+      expect(ruleSelect.classList.contains("kb-rule-select--allow")).toBe(false);
 
-      // Click chip again -> collapses #kb-channel-rule-row
-      ruleToggle.dispatch("click");
-      expect(ruleToggle.getAttribute("aria-expanded")).toBe("false");
-      expect(ruleRow.hidden).toBe(true);
+      // Select Default via pointer -> sends KB_SET_CHANNEL_RULE(null), blurs cleanly, clears semantic classes.
+      ruleSelect.dispatch("pointerdown");
+      ruleSelect.value = "default";
+      ruleSelect.dispatch("change");
+      await vi.waitFor(() => {
+        expect(ruleSelect.classList.contains("kb-rule-select--block")).toBe(false);
+      });
+      expect(blurSpy).toHaveBeenCalledTimes(2);
+      expect(
+        harness.sentMessages.some((m) => m.type === "KB_SET_CHANNEL_RULE" && m.rule === null),
+      ).toBe(true);
+
+      // Verify subline copy for Always (hidden), Dormant + Ignore ("Dormant · Ignored"),
+      // and session wake on Ignore ("Active for this video").
+      activeDom.dispatchWindowEvent("pagehide");
+      activeDom.restore();
+      const alwaysHarness = mountPopupHarness({
+        initialStatus: buildSamplePageStatus({
+          state: "ready",
+          channelRule: "allow",
+          activationReason: "channel_rule_allow",
+          masks: [{ id: "auto:t1", role: "eval", style: "sampled", scope: "auto" }],
+          maskCount: 1,
+          autoMaskCount: 1,
+        }),
+      });
+      activeDom = alwaysHarness.dom;
+      await initPopupView();
+      expect(activeDom.elementsById.get("kb-context-subline")!.hidden).toBe(true);
+
+      activeDom.dispatchWindowEvent("pagehide");
+      activeDom.restore();
+      const ignoreHarness = mountPopupHarness({
+        initialStatus: buildSamplePageStatus({
+          state: "dormant_non_chess",
+          channelRule: "block",
+          activationReason: "channel_rule_block",
+          masks: [],
+          maskCount: 0,
+          autoDetectActive: false,
+        }),
+        onMessage: (msg, getStatus, setStatus) => {
+          const cur = getStatus()!;
+          if (msg.type === "KB_TOGGLE_TAB_ACTIVE") {
+            const next: PageStatus = {
+              ...cur,
+              state: "ready",
+              channelRule: "block",
+              tabOverride: "active",
+              activationReason: "tab_override_active",
+              masks: [{ id: "auto:t1", role: "eval", style: "sampled", scope: "auto" }],
+              maskCount: 1,
+              autoMaskCount: 1,
+            };
+            setStatus(next);
+            return { ok: true, status: next };
+          }
+          return undefined;
+        },
+      });
+      activeDom = ignoreHarness.dom;
+      await initPopupView();
+      expect(activeDom.elementsById.get("kb-context-subline")!.hidden).toBe(false);
+      expect(activeDom.elementsById.get("kb-context-subline")!.textContent).toBe("Dormant · Ignored");
+
+      activeDom.elementsById.get("kb-toggle-active")!.dispatch("click");
+      await vi.waitFor(() => {
+        expect(activeDom!.elementsById.get("kb-context-subline")!.textContent).toBe(
+          "Active for this video",
+        );
+      });
+      expect(activeDom.elementsById.get("kb-channel-rule")!.value).toBe("block");
     });
 
-    it("mutes and disables Board Focus and Layout controls in Dormant while keeping Activate, Rule chip, and + Add Mask live, and restores full contrast in Active Empty", async () => {
+    it("mutes and disables Board Focus and Layout controls in Dormant while keeping Activate, Rule select, and + Add Mask live, and restores full contrast in Active Empty", async () => {
       const sampleLayouts: LayoutSummary[] = [
         { id: "v1", name: "Default", maskCount: 0, active: true, hasManualBoardRect: false },
       ];
@@ -546,8 +631,7 @@ describe("v1.1.0 Stage 4: Popup & Options Redesign", () => {
       await initPopupView();
 
       const activateBtn = activeDom.elementsById.get("kb-toggle-active")!;
-      const ruleChip = activeDom.elementsById.get("kb-rule-toggle")!;
-      const ruleRow = activeDom.elementsById.get("kb-channel-rule-row")!;
+      const ruleSelect = activeDom.elementsById.get("kb-channel-rule")!;
       const addBtn = activeDom.elementsById.get("kb-add-mask")!;
       const togglesSection = activeDom.elementsById.get("kb-toggles-section")!;
       const boardStrip = activeDom.elementsById.get("kb-board-strip")!;
@@ -561,14 +645,12 @@ describe("v1.1.0 Stage 4: Popup & Options Redesign", () => {
       const layoutForm = activeDom.elementsById.get("kb-layout-form")!;
       const rescanBtn = activeDom.elementsById.get("kb-rescan-masks")!;
 
-      // Dormant: Activate, Rule chip, + Add Mask, and Quick Toggles stay live at full contrast.
+      // Dormant: Activate, Rule select, + Add Mask, and Quick Toggles stay live at full contrast.
       expect(activateBtn.textContent).toBe("Activate");
       expect(activateBtn.disabled).toBe(false);
-      expect(ruleChip.hidden).toBe(false);
-      expect(ruleChip.disabled).toBe(false);
-      expect(ruleChip.classList.contains("kb-paused-muted")).toBe(false);
-      ruleChip.dispatch("click");
-      expect(ruleRow.hidden).toBe(false);
+      expect(ruleSelect.hidden).toBe(false);
+      expect(ruleSelect.disabled).toBe(false);
+      expect(ruleSelect.classList.contains("kb-paused-muted")).toBe(false);
       expect(addBtn.disabled).toBe(false);
       expect(addBtn.classList.contains("kb-btn--primary")).toBe(true);
       expect(togglesSection.classList.contains("kb-paused-muted")).toBe(false);
@@ -821,10 +903,13 @@ describe("v1.1.0 Stage 4: Popup & Options Redesign", () => {
       expect(select.value).toBe("v1");
       expect(form.hidden).toBe(true);
 
-      // 1) Switch layout via select
+      // 1) Switch layout via pointer-triggered select -> sends KB_SWITCH_LAYOUT and blurs cleanly
+      const layoutBlurSpy = vi.spyOn(select, "blur");
+      select.dispatch("pointerdown");
       select.value = "v2";
       select.dispatch("change");
       await vi.advanceTimersByTimeAsync(0);
+      expect(layoutBlurSpy).toHaveBeenCalledTimes(1);
       expect(
         harness.sentMessages.some((m) => m.type === "KB_SWITCH_LAYOUT" && m.variantId === "v2"),
       ).toBe(true);
@@ -984,6 +1069,26 @@ describe("v1.1.0 Stage 4: Popup & Options Redesign", () => {
 
       // Zero Redraw buttons anywhere in the list!
       expect(listEl.querySelector(".kb-mask-action--redraw")).toBeNull();
+
+      // Pointer-triggered role select blurs on change; keyboard change preserves focus.
+      const roleSelect0 = listEl.children[0]!.querySelector(".kb-role-select")!;
+      const roleBlurSpy = vi.spyOn(roleSelect0, "blur");
+      roleSelect0.dispatch("keydown", { key: "ArrowDown" });
+      roleSelect0.value = "lines";
+      roleSelect0.dispatch("change");
+      expect(roleBlurSpy).not.toHaveBeenCalled();
+      await vi.waitFor(() => {
+        expect(listEl.children[0]!.querySelector(".kb-role-select")!.value).toBe("lines");
+      });
+      const roleSelect0After = listEl.children[0]!.querySelector(".kb-role-select")!;
+      const roleBlurSpy2 = vi.spyOn(roleSelect0After, "blur");
+      roleSelect0After.dispatch("pointerdown");
+      roleSelect0After.value = "eval";
+      roleSelect0After.dispatch("change");
+      expect(roleBlurSpy2).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => {
+        expect(listEl.children[0]!.querySelector(".kb-role-select")!.value).toBe("eval");
+      });
 
       // Preset color label map: #12151c displays "Midnight" (not raw hex), while #2b1e3a displays "#2b1e3a"
       expect(SOLID_COLOR_PRESET_LABELS).toEqual({
@@ -1417,7 +1522,7 @@ describe("v1.1.0 Stage 4: Popup & Options Redesign", () => {
         },
         runtime: {
           getURL: (p: string) => p,
-          getManifest: () => ({ version: "1.0.1" }),
+          getManifest: () => ({ version: "1.1.0" }),
           sendMessage: async () => undefined,
           onMessage: { addListener() {}, removeListener() {} },
         },
@@ -1535,11 +1640,24 @@ describe("v1.1.0 Stage 4: Popup & Options Redesign", () => {
         expect(content, `${rel} still references Redraw action`).not.toContain("kb-mask-action--redraw");
       }
 
+      const popupHtml = readFileSync(resolve(rootDir, "src/ui/popup/popup.html"), "utf8");
+      expect(popupHtml).toContain('<label id="kb-rule-label" for="kb-channel-rule" class="kb-rule-label" hidden>Rule</label>');
+      expect(popupHtml).toContain('<option value="default">Default</option>');
+      expect(popupHtml).toContain('<option value="allow">Always</option>');
+      expect(popupHtml).toContain('<option value="block">Ignore</option>');
+      expect(popupHtml).not.toContain("Rule: Default");
+      expect(popupHtml).not.toContain("Rule: Always");
+      expect(popupHtml).not.toContain("Rule: Ignore");
+
       const popupCss = readFileSync(resolve(rootDir, "src/ui/popup/popup.css"), "utf8");
       expect(popupCss).toContain("width: 360px;");
       expect(popupCss).toContain("max-height: 580px;");
       expect(popupCss).toContain("overflow: hidden;");
       expect(popupCss).toContain("overflow-y: auto;");
+      expect(popupCss).toMatch(/\.kb-rule-select\s*\{[^}]*width:\s*82px;/);
+      expect(popupCss).toMatch(/\.kb-context-subline\s*\{[^}]*color:\s*var\(--kb-text-muted\);/);
+      expect(popupCss).toContain("border-color: var(--kb-accent);");
+      expect(popupCss).toContain("box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.2);");
 
       const optionsHtml = readFileSync(resolve(rootDir, "src/ui/options/options.html"), "utf8");
       const activationIdx = optionsHtml.indexOf("Activation &amp; Mask Appearance");

@@ -18,6 +18,7 @@ import type {
 } from "../../core/types.js";
 import type { MaskSummary } from "../../platforms/webext/messaging.js";
 import {
+  bindSelectPointerBlur,
   formatMaskStyleDisplay,
   MATTE_DARK_SWATCHES,
   resolveSolidColorHex,
@@ -180,6 +181,20 @@ function findHoveredMaskIdFromCss(listEl: HTMLElement): string | null {
   return null;
 }
 
+function isInteractiveControlInRow(target: EventTarget | null, rowEl: HTMLLIElement): boolean {
+  if (!target || typeof target !== "object") return false;
+  if (!rowEl.contains(target as Node)) return false;
+  let cur = target as HTMLElement | null;
+  while (cur && cur !== rowEl) {
+    const tag = cur.tagName?.toUpperCase();
+    if (tag === "BUTTON" || tag === "SELECT") {
+      return true;
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 export function createMaskListController(
   maskListEl: HTMLElement,
   callbacks: MaskListCallbacks,
@@ -264,6 +279,7 @@ export function createMaskListController(
   document.addEventListener("keydown", handleDocumentKeyDown);
 
   const buildStyleDrawer = (
+    li: HTMLLIElement,
     mask: MaskSummary,
     index: number,
     canvasReadback: CanvasProbeStatus,
@@ -320,10 +336,7 @@ export function createMaskListController(
         mode: "blur",
         label: "Blur",
         disabled: mask.role === "eval",
-        title:
-          mask.role === "eval"
-            ? "Blur is disabled on Eval masks to prevent leaking eval ratios"
-            : "Frosted glass blur",
+        title: mask.role === "eval" ? "Disabled on Eval masks" : "Frosted glass blur",
       },
     ];
 
@@ -411,7 +424,7 @@ export function createMaskListController(
         swatchBtn.setAttribute("data-swatch-hex", swatch.hex);
         swatchBtn.setAttribute("aria-pressed", isActive ? "true" : "false");
         swatchBtn.setAttribute("aria-label", `${swatch.label} ${swatch.hex}`);
-        swatchBtn.title = `${swatch.label} (${swatch.hex})`;
+        swatchBtn.title = `${swatch.label} ${swatch.hex}`;
 
         const fill = document.createElement("span");
         fill.className = "kb-swatch-fill";
@@ -520,7 +533,10 @@ export function createMaskListController(
         }
       });
 
-      hexInput.addEventListener("blur", () => {
+      hexInput.addEventListener("blur", (event: FocusEvent) => {
+        if (isInteractiveControlInRow(event.relatedTarget, li)) {
+          return;
+        }
         commitHex();
       });
 
@@ -595,6 +611,7 @@ export function createMaskListController(
         roleSelect.disabled = true;
         roleSelect.title = "Paused for this video";
       }
+      bindSelectPointerBlur(roleSelect);
       roleSelect.addEventListener("change", () => {
         if (isPaused) return;
         const nextRole = roleSelect.value as MaskRole;
@@ -705,7 +722,7 @@ export function createMaskListController(
     eyeBtn.disabled = isPaused;
     eyeBtn.setAttribute("aria-pressed", isHidden ? "true" : "false");
     eyeBtn.title = isPaused
-      ? "Resume KibitzBlock to toggle mask"
+      ? "Resume to toggle mask"
       : isHidden
         ? "Show mask"
         : "Hide mask";
@@ -739,7 +756,7 @@ export function createMaskListController(
       delBtn.type = "button";
       delBtn.className = "kb-row-btn kb-row-btn--del";
       delBtn.disabled = isPaused;
-      delBtn.title = isPaused ? "Resume KibitzBlock to delete mask" : "Delete mask";
+      delBtn.title = isPaused ? "Resume to delete mask" : "Delete mask";
       delBtn.setAttribute(
         "aria-label",
         `Delete ${roleDisplayName(mask.role)} mask ${index + 1}`,
@@ -764,7 +781,7 @@ export function createMaskListController(
     li.appendChild(row);
 
     if (isDrawerOpen) {
-      li.appendChild(buildStyleDrawer(mask, index, canvasReadback, defaultSolidVariant));
+      li.appendChild(buildStyleDrawer(li, mask, index, canvasReadback, defaultSolidVariant));
     }
 
     return li;

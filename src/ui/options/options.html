@@ -15,7 +15,7 @@
           <div class="kb-brand-copy">
             <div class="kb-title-row">
               <h1 class="kb-title">KibitzBlock</h1>
-              <span id="kb-version-badge" class="kb-version-badge">v1.0.1</span>
+              <span id="kb-version-badge" class="kb-version-badge">v1.1.0</span>
               <span id="kb-save-status" class="kb-save-status" role="status" aria-live="polite"></span>
             </div>
             <p class="kb-subtitle">Local chess eval and spoiler shield for YouTube &amp; Twitch</p>
@@ -88,7 +88,7 @@
           <div id="opt-auto-detect-row" class="kb-check-row">
             <label for="opt-auto-detect" class="kb-check-label">
               <strong>Auto-Detect Eval Bars</strong>
-              <span id="opt-auto-detect-desc">Automatically find vertical eval bars and fade masks out during camera cuts (runs locally)</span>
+              <span id="opt-auto-detect-desc">Find vertical eval bars locally and fade out on camera cuts</span>
             </label>
             <input
               id="opt-auto-detect"
@@ -106,7 +106,7 @@
                 <input id="opt-mode-smart" type="radio" name="activationMode" value="smart_auto" />
                 <label for="opt-mode-smart">
                   <strong>Smart Auto</strong>
-                  <span>Stays completely dormant on non-chess videos; activates on Twitch Chess, chess titles/channels, bundled channels, and saved presets.</span>
+                  <span>Idle on non-chess videos; activates on chess titles, channels, and presets.</span>
                 </label>
               </div>
               <div class="kb-radio-row">
@@ -120,7 +120,7 @@
                 <input id="opt-mode-manual" type="radio" name="activationMode" value="manual_only" />
                 <label for="opt-mode-manual">
                   <strong>Manual Only</strong>
-                  <span>Never runs automatic detection; applies only user-saved or manually drawn masks.</span>
+                  <span>Skip auto-detection; apply only saved or manually drawn masks.</span>
                 </label>
               </div>
             </div>
@@ -129,7 +129,7 @@
           <fieldset class="kb-fieldset">
             <legend class="kb-legend">Default Eval Mask Fill Style</legend>
             <p class="kb-hint" id="opt-fill-hint">
-              Frosted Blur is restricted to Other masks (engine lines or custom boxes) so eval ratios never leak.
+              Blur is limited to Other masks so eval ratios never leak.
             </p>
             <div class="kb-radio-grid">
               <label class="kb-choice-card" for="opt-fill-auto">
@@ -155,7 +155,7 @@
             <div class="kb-field-info">
               <span class="kb-field-label">Board Focus Background</span>
               <span class="kb-hint">
-                Backdrop style for surround panels when Board Focus is enabled in the toolbar popup.
+                Surround style when Board Focus is enabled in the popup.
               </span>
             </div>
             <div
@@ -189,7 +189,7 @@
             <div class="kb-field-info">
               <label for="opt-focus-color-input" class="kb-field-label">Board Focus Matte Color</label>
               <span id="opt-focus-color-hint" class="kb-hint">
-                Opaque 6-digit hex color used for Solid Matte mode (default #12151c).
+                Opaque #RRGGBB color for Solid Matte mode.
               </span>
             </div>
             <div class="kb-color-picker">
@@ -223,7 +223,7 @@
           <div class="kb-check-row">
             <label for="opt-quick-toggle" class="kb-check-label">
               <strong>Show quick toggle on video player</strong>
-              <span>Display a compact eye button in the top-right corner of the video to temporarily show or hide masks</span>
+              <span>Compact top-right eye button to temporarily show or hide masks</span>
             </label>
             <input
               id="opt-quick-toggle"
@@ -238,7 +238,7 @@
             <div class="kb-field-info">
               <span class="kb-field-label">On-Screen Toggle Scope</span>
               <span class="kb-hint">
-                Choose which masks are revealed when clicking the on-screen eye button.
+                Masks revealed when clicking the on-screen eye button.
               </span>
             </div>
             <div
@@ -285,7 +285,7 @@
             <div class="kb-field-info">
               <label for="opt-peek-record" class="kb-field-label">Hold-to-Peek Hotkey</label>
               <span id="opt-hotkey-hint" class="kb-hint">
-                Single printable key (automatically ignored while typing in chat, comments, or search).
+                Single key (ignored while typing in chat, comments, or search).
               </span>
             </div>
             <div class="kb-hotkey-controls">
@@ -308,7 +308,7 @@
           <div class="kb-field-row">
             <div class="kb-field-info">
               <label for="opt-peek-duration" class="kb-field-label">Click-to-Peek Duration</label>
-              <span id="opt-peek-duration-hint" class="kb-hint">How long a clicked mask stays revealed before auto-rehiding (500-15000 ms).</span>
+              <span id="opt-peek-duration-hint" class="kb-hint">Reveal duration after clicking a mask (500-15000 ms).</span>
             </div>
             <div class="kb-range-wrap">
               <input
@@ -327,7 +327,7 @@
           <div class="kb-check-row">
             <label for="opt-hover-peek" class="kb-check-label">
               <strong>Hover-to-Peek (opt-in)</strong>
-              <span>Reveal a masked box automatically after hovering over it for the dwell delay below</span>
+              <span>Reveal a mask automatically after hovering for the delay below</span>
             </label>
             <input
               id="opt-hover-peek"
@@ -341,14 +341,14 @@
           <div id="opt-hover-delay-row" class="kb-field-row kb-field-row--indented" hidden>
             <div class="kb-field-info">
               <label for="opt-hover-delay" class="kb-field-label">Hover Dwell Delay</label>
-              <span id="opt-hover-delay-hint" class="kb-hint">Time before hover reveals the mask (150-3000 ms).</span>
+              <span id="opt-hover-delay-hint" class="kb-hint">Delay before hover reveals the mask (100-3000 ms).</span>
             </div>
             <div class="kb-range-wrap">
               <input
                 id="opt-hover-delay"
                 type="range"
                 name="hoverPeekDelayMs"
-                min="150"
+                min="100"
                 max="3000"
                 step="50"
                 aria-describedby="opt-hover-delay-hint"
@@ -362,7 +362,7 @@
           <div class="kb-check-row">
             <label for="opt-guess-eval" class="kb-check-label">
               <strong>Guess the Eval (5-step local trainer)</strong>
-              <span>Shows a compact [+- · ± · = · <span class="kb-glyph-flip" aria-hidden="true">±</span><span class="kb-sr-only">∓</span> · -+] picker on eval peek and flashes green, amber, or red locally</span>
+              <span>Show a 5-step eval picker on peek with local green, amber, or red feedback</span>
             </label>
             <input
               id="opt-guess-eval"
@@ -376,7 +376,7 @@
           <div class="kb-check-row">
             <label for="opt-streamer-mode" class="kb-check-label">
               <strong>Streamer / Coach Mode</strong>
-              <span>Suppresses all hover outlines, peek cursors, Guess-the-Eval prompts, and first-run toasts for OBS or coaching</span>
+              <span>Hide hover outlines, peek prompts, and toasts for OBS or coaching</span>
             </label>
             <input
               id="opt-streamer-mode"
@@ -390,7 +390,7 @@
           <div class="kb-check-row">
             <label for="opt-yt-progress" class="kb-check-label">
               <strong>Hide Progress Bar (YouTube)</strong>
-              <span>Hides scrubber bar, chapters, preview thumbnails, and duration while keeping playback controls usable</span>
+              <span>Hide YouTube scrubber, chapters, and duration while keeping controls usable</span>
             </label>
             <input
               id="opt-yt-progress"
@@ -408,7 +408,7 @@
             <span id="kb-rules-count" class="kb-hint">0 rules</span>
           </div>
           <p class="kb-hint">
-            Channel rules override Activation Mode across sessions. Set Always or Ignore from the toolbar popup on any YouTube or Twitch channel.
+            Override Activation Mode per channel via the Rule menu in the popup.
           </p>
           <p id="kb-rules-empty" class="kb-empty-state">
             No channel rules saved yet.
@@ -424,7 +424,7 @@
             <div class="kb-form-field">
               <label for="kb-import-code" class="kb-field-label">Share Code</label>
               <span id="kb-import-hint" class="kb-hint">
-                Paste a <code>KB1:...</code> code exported from KibitzBlock. Eval masks using blur or out-of-bounds coordinates are rejected.
+                Paste a <code>KB1:...</code> code from KibitzBlock (invalid or blurred eval masks are rejected).
               </span>
               <textarea
                 id="kb-import-code"
@@ -492,7 +492,7 @@
             <div class="kb-field-info">
               <span class="kb-field-label">Cached Auto-Detections</span>
               <span class="kb-hint">
-                Clears locally cached eval-bar positions so channels re-scan fresh on next visit. Saved presets are kept.
+                Clear cached eval-bar positions to force fresh scans (keeps saved presets).
               </span>
             </div>
             <button
@@ -509,7 +509,7 @@
             <div class="kb-field-info">
               <span class="kb-field-label">Reset Settings</span>
               <span class="kb-hint">
-                Restores all preferences and channel rules to defaults. Saved channel presets are kept.
+                Restore preferences and channel rules to defaults (keeps saved presets).
               </span>
             </div>
             <button

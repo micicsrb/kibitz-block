@@ -16,10 +16,15 @@ import {
   resolveMaskVerificationMode,
 } from "../core/presets/mask-merge.js";
 import {
+  countTotalPresetMasks,
+  estimateChannelPresetSyncBytes,
   MAX_MASKS_PER_USER_LAYOUT,
+  MAX_TOTAL_MASKS_PER_CHANNEL,
   MAX_USER_LAYOUTS_PER_CHANNEL,
+  normalizeChannelPreset,
   normalizeOpaqueHexColor,
   sanitizeMaskStyle,
+  SYNC_QUOTA_BYTES_PER_ITEM,
   updateMaskDefinition,
 } from "../core/presets/schema.js";
 import { encodeShareCode } from "../core/presets/share-code.js";
@@ -79,6 +84,7 @@ export interface ManualMaskUpdateResult {
   nextPreset: ChannelPreset | null;
   rescanRecommended: boolean;
   shouldMarkVerified: boolean;
+  error?: string;
 }
 
 export interface ManualMaskDeleteResult {
@@ -293,10 +299,67 @@ export class MaskLayoutState {
     );
   }
 
-  computeVariantVerificationMode(masks: readonly MaskDefinition[]): "verified" | "static" {
+  computeVariantVerificationMode(masks: readonly MaskDefinition[]): "verified" | undefined {
     const evalMasks = masks.filter((m) => m.role === "eval");
-    if (evalMasks.length === 0) return "static";
-    return evalMasks.every((m) => m.verificationMode === "verified") ? "verified" : "static";
+    if (evalMasks.length === 0) return undefined;
+    return evalMasks.every((m) => m.verificationMode === "verified") ? "verified" : undefined;
+  }
+
+  private withComputedVerificationMode(
+    variant: LayoutVariant,
+    masks: readonly MaskDefinition[],
+  ): LayoutVariant {
+    const mode = this.computeVariantVerificationMode(masks);
+    const next: LayoutVariant = { ...variant, masks: [...masks] };
+    if (mode === "verified") {
+      next.verificationMode = "verified";
+    } else {
+      delete next.verificationMode;
+    }
+    return next;
+  }
+
+  private validatePresetWithinSyncQuota(preset: ChannelPreset): PresetBuildResult {
+    const normalized = normalizeChannelPreset(preset);
+    if (!normalized) {
+      return { ok: false, error: "Invalid channel preset." };
+    }
+    if (countTotalPresetMasks(normalized.variants) > MAX_TOTAL_MASKS_PER_CHANNEL) {
+      return {
+        ok: false,
+        error: `Maximum of ${MAX_TOTAL_MASKS_PER_CHANNEL} total masks per channel reached.`,
+      };
+    }
+    if (estimateChannelPresetSyncBytes(normalized) >= SYNC_QUOTA_BYTES_PER_ITEM) {
+      return {
+        ok: false,
+        error:
+          "Channel preset exceeds the 8 KB sync storage limit. Delete unused masks or shorten layout names.",
+      };
+    }
+    return { ok: true, preset: normalized };
+  }
+
+  /**
+   * Allocate the lowest unused compact mask ID (`m1`, `m2`, ...) not colliding with
+   * the active layout's masks or current session masks.
+   */
+  allocateCompactMaskId(): string {
+    const usedIds = new Set<string>();
+    const activeVariant = this.getActiveVariant();
+    if (activeVariant) {
+      for (const mask of activeVariant.masks) {
+        usedIds.add(mask.id);
+      }
+    }
+    for (const mask of this.sessionMasks) {
+      usedIds.add(mask.id);
+    }
+    let idx = 1;
+    while (usedIds.has(`m${idx}`)) {
+      idx += 1;
+    }
+    return `m${idx}`;
   }
 
   /**
@@ -659,24 +722,23 @@ export class MaskLayoutState {
     const displayName = channel.displayName ?? this.channelPreset?.displayName;
 
     if (!this.channelPreset || this.channelPreset.variants.length === 0) {
-      const initialVariant: LayoutVariant = {
-        id: "v1",
-        name: "Default",
-        masks: [newMask],
-        verificationMode: this.computeVariantVerificationMode([newMask]),
-      };
-      return {
-        ok: true,
-        preset: {
-          schemaVersion: 1,
-          platform,
-          channelId: channel.channelId,
-          ...(displayName ? { displayName } : {}),
-          variants: [initialVariant],
-          activeVariantId: initialVariant.id,
-          updatedAt: Date.now(),
+      const initialVariant = this.withComputedVerificationMode(
+        {
+          id: "v1",
+          name: "Default",
+          masks: [newMask],
         },
-      };
+        [newMask],
+      );
+      return this.validatePresetWithinSyncQuota({
+        schemaVersion: 1,
+        platform,
+        channelId: channel.channelId,
+        ...(displayName ? { displayName } : {}),
+        variants: [initialVariant],
+        activeVariantId: initialVariant.id,
+        updatedAt: Date.now(),
+      });
     }
 
     const activeIdx = this.resolveActiveVariantIndex();
@@ -688,28 +750,28 @@ export class MaskLayoutState {
       };
     }
 
+    if (countTotalPresetMasks(this.channelPreset.variants) >= MAX_TOTAL_MASKS_PER_CHANNEL) {
+      return {
+        ok: false,
+        error: `Maximum of ${MAX_TOTAL_MASKS_PER_CHANNEL} total masks per channel reached.`,
+      };
+    }
+
     const combined = [...activeVariant.masks, newMask];
-    const updatedActiveVariant: LayoutVariant = {
-      ...activeVariant,
-      masks: combined,
-      verificationMode: this.computeVariantVerificationMode(combined),
-    };
+    const updatedActiveVariant = this.withComputedVerificationMode(activeVariant, combined);
     const nextVariants = this.channelPreset.variants.map((variant, idx) =>
       idx === activeIdx ? updatedActiveVariant : variant,
     );
 
-    return {
-      ok: true,
-      preset: {
-        schemaVersion: 1,
-        platform,
-        channelId: channel.channelId,
-        ...(displayName ? { displayName } : {}),
-        variants: nextVariants,
-        activeVariantId: activeVariant.id,
-        updatedAt: Date.now(),
-      },
-    };
+    return this.validatePresetWithinSyncQuota({
+      schemaVersion: 1,
+      platform,
+      channelId: channel.channelId,
+      ...(displayName ? { displayName } : {}),
+      variants: nextVariants,
+      activeVariantId: activeVariant.id,
+      updatedAt: Date.now(),
+    });
   }
 
   buildPresetWithSwitchedLayout(variantId: string): LayoutSwitchResult {
@@ -754,18 +816,20 @@ export class MaskLayoutState {
         name: createdName,
         masks: [],
       };
+      const validated = this.validatePresetWithinSyncQuota({
+        schemaVersion: 1,
+        platform,
+        channelId: channel.channelId,
+        ...(displayName ? { displayName } : {}),
+        variants: [defaultVariant, createdVariant],
+        activeVariantId: createdVariant.id,
+        updatedAt: Date.now(),
+      });
+      if (!validated.ok) return validated;
       return {
         ok: true,
         createdVariantId: createdVariant.id,
-        preset: {
-          schemaVersion: 1,
-          platform,
-          channelId: channel.channelId,
-          ...(displayName ? { displayName } : {}),
-          variants: [defaultVariant, createdVariant],
-          activeVariantId: createdVariant.id,
-          updatedAt: Date.now(),
-        },
+        preset: validated.preset,
       };
     }
 
@@ -794,18 +858,20 @@ export class MaskLayoutState {
       masks: [],
     };
 
+    const validated = this.validatePresetWithinSyncQuota({
+      schemaVersion: 1,
+      platform,
+      channelId: channel.channelId,
+      ...(displayName ? { displayName } : {}),
+      variants: [...this.channelPreset.variants, createdVariant],
+      activeVariantId: createdVariantId,
+      updatedAt: Date.now(),
+    });
+    if (!validated.ok) return validated;
     return {
       ok: true,
       createdVariantId,
-      preset: {
-        schemaVersion: 1,
-        platform,
-        channelId: channel.channelId,
-        ...(displayName ? { displayName } : {}),
-        variants: [...this.channelPreset.variants, createdVariant],
-        activeVariantId: createdVariantId,
-        updatedAt: Date.now(),
-      },
+      preset: validated.preset,
     };
   }
 
@@ -833,15 +899,12 @@ export class MaskLayoutState {
     );
     const activeId = this.getActiveVariantId() ?? nextVariants[0]!.id;
 
-    return {
-      ok: true,
-      preset: {
-        ...this.channelPreset,
-        variants: nextVariants,
-        activeVariantId: activeId,
-        updatedAt: Date.now(),
-      },
-    };
+    return this.validatePresetWithinSyncQuota({
+      ...this.channelPreset,
+      variants: nextVariants,
+      activeVariantId: activeId,
+      updatedAt: Date.now(),
+    });
   }
 
   buildPresetAfterDeleteLayout(variantId: string): PresetUpdateOrDeleteResult {
@@ -902,17 +965,19 @@ export class MaskLayoutState {
           masks: [],
           manualBoardRect: normalized,
         };
+        const validated = this.validatePresetWithinSyncQuota({
+          schemaVersion: 1,
+          platform,
+          channelId: channel.channelId,
+          ...(displayName ? { displayName } : {}),
+          variants: [defaultVariant],
+          activeVariantId: defaultVariant.id,
+          updatedAt: Date.now(),
+        });
+        if (!validated.ok) return validated;
         return {
           ok: true,
-          nextPreset: {
-            schemaVersion: 1,
-            platform,
-            channelId: channel.channelId,
-            ...(displayName ? { displayName } : {}),
-            variants: [defaultVariant],
-            activeVariantId: defaultVariant.id,
-            updatedAt: Date.now(),
-          },
+          nextPreset: validated.preset,
           shouldDeletePreset: false,
         };
       }
@@ -927,17 +992,19 @@ export class MaskLayoutState {
         idx === activeIdx ? updatedVariant : variant,
       );
 
+      const validated = this.validatePresetWithinSyncQuota({
+        schemaVersion: 1,
+        platform,
+        channelId: channel.channelId,
+        ...(displayName ? { displayName } : {}),
+        variants: nextVariants,
+        activeVariantId: activeVariant.id,
+        updatedAt: Date.now(),
+      });
+      if (!validated.ok) return validated;
       return {
         ok: true,
-        nextPreset: {
-          schemaVersion: 1,
-          platform,
-          channelId: channel.channelId,
-          ...(displayName ? { displayName } : {}),
-          variants: nextVariants,
-          activeVariantId: activeVariant.id,
-          updatedAt: Date.now(),
-        },
+        nextPreset: validated.preset,
         shouldDeletePreset: false,
       };
     }
@@ -1062,26 +1129,30 @@ export class MaskLayoutState {
     }
 
     const nextVariants = this.channelPreset.variants.map((v, idx) =>
-      idx === activeIdx
-        ? {
-            ...v,
-            masks: nextMasks,
-            verificationMode: this.computeVariantVerificationMode(nextMasks),
-          }
-        : v,
+      idx === activeIdx ? this.withComputedVerificationMode(v, nextMasks) : v,
     );
 
-    const nextPreset: ChannelPreset = {
+    const validated = this.validatePresetWithinSyncQuota({
       ...this.channelPreset,
       variants: nextVariants,
       activeVariantId: variant.id,
       updatedAt: Date.now(),
-    };
+    });
+    if (!validated.ok) {
+      return {
+        changed: false,
+        updatedMask: null,
+        nextPreset: null,
+        rescanRecommended: false,
+        shouldMarkVerified: false,
+        error: validated.error,
+      };
+    }
 
     return {
       changed: true,
       updatedMask,
-      nextPreset,
+      nextPreset: validated.preset,
       rescanRecommended,
       shouldMarkVerified,
     };
@@ -1117,11 +1188,7 @@ export class MaskLayoutState {
             delete copy.verificationMode;
             return copy;
           })()
-        : {
-            ...variant,
-            masks: remaining,
-            verificationMode: this.computeVariantVerificationMode(remaining),
-          };
+        : this.withComputedVerificationMode(variant, remaining);
 
     if (this.shouldDeleteSingleEmptyVariant(this.channelPreset.variants, updatedVariant)) {
       return { found: true, nextPreset: null, shouldDeletePreset: true };
@@ -1232,11 +1299,12 @@ export class MaskLayoutState {
       boardRectOverride?: NormalizedRect | null,
     ): LayoutVariant => {
       const exportMasks = this.cleanMasksForExport(rawMasks);
+      const variantMode = this.computeVariantVerificationMode(exportMasks);
       const variant: LayoutVariant = {
         id: base.id ?? fallbackId,
         name: base.name ?? fallbackName,
         masks: exportMasks,
-        verificationMode: this.computeVariantVerificationMode(exportMasks),
+        ...(variantMode === "verified" ? { verificationMode: "verified" } : {}),
       };
       if (base.aspectRatio !== undefined) {
         variant.aspectRatio = base.aspectRatio;
@@ -1358,8 +1426,8 @@ export class MaskLayoutState {
         clean.label = mask.label;
       }
       if (clean.role === "eval") {
-        if (mask.verificationMode) {
-          clean.verificationMode = mask.verificationMode;
+        if (mask.verificationMode === "verified") {
+          clean.verificationMode = "verified";
         }
         if (mask.boardSide) {
           clean.boardSide = mask.boardSide;

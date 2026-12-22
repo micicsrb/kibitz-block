@@ -9,17 +9,11 @@ import type { EvalSymbol, PixelRect } from "../../core/types.js";
 import { getDeepActiveElement, shouldIgnoreKeyboardEvent } from "../../platforms/dom/input-guard.js";
 
 const SYMBOL_ACCESSIBLE_LABELS: Readonly<Record<EvalSymbol, string>> = {
-  "+-": "1: White winning (+-)",
-  "±": "2: White better (±)",
-  "=": "3: Equal (=)",
-  "∓": "4: Black better (∓)",
-  "-+": "5: Black winning (-+)",
-};
-
-const TONE_GLYPHS: Readonly<Record<Exclude<EvalOutlineTone, "neutral">, string>> = {
-  green: "✓",
-  amber: "~",
-  red: "×",
+  "+-": "White winning",
+  "±": "White better",
+  "=": "Equal",
+  "∓": "Black better",
+  "-+": "Black winning",
 };
 
 const TONE_ARIA_LABELS: Readonly<Record<Exclude<EvalOutlineTone, "neutral">, string>> = {
@@ -52,7 +46,6 @@ export class GuessEvalPicker {
   private pickerEl: HTMLDivElement;
   private closeBtn: HTMLButtonElement;
   private gradeRingEl: HTMLDivElement;
-  private gradeBadgeEl: HTMLDivElement;
   private ratingButtons: HTMLButtonElement[] = [];
   private activeMaskId: string | null = null;
   private previouslyFocused: HTMLElement | null = null;
@@ -64,13 +57,9 @@ export class GuessEvalPicker {
 
     this.gradeRingEl = document.createElement("div");
     this.gradeRingEl.className = "kb-grade-ring";
+    this.gradeRingEl.setAttribute("role", "status");
+    this.gradeRingEl.setAttribute("aria-live", "polite");
     this.container.appendChild(this.gradeRingEl);
-
-    this.gradeBadgeEl = document.createElement("div");
-    this.gradeBadgeEl.className = "kb-grade-badge";
-    this.gradeBadgeEl.setAttribute("role", "status");
-    this.gradeBadgeEl.setAttribute("aria-live", "polite");
-    this.container.appendChild(this.gradeBadgeEl);
 
     this.pickerEl = document.createElement("div");
     this.pickerEl.className = "kb-guess-picker";
@@ -83,7 +72,7 @@ export class GuessEvalPicker {
     header.className = "kb-guess-header";
 
     const title = document.createElement("span");
-    title.textContent = "Guess eval (1-5)";
+    title.textContent = "Guess the eval";
 
     this.closeBtn = document.createElement("button");
     this.closeBtn.type = "button";
@@ -105,7 +94,9 @@ export class GuessEvalPicker {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "kb-guess-btn";
-      btn.setAttribute("aria-label", SYMBOL_ACCESSIBLE_LABELS[symbol]);
+      const label = SYMBOL_ACCESSIBLE_LABELS[symbol];
+      btn.setAttribute("aria-label", label);
+      btn.title = label;
 
       const symSpan = document.createElement("span");
       symSpan.className = "kb-guess-sym";
@@ -145,7 +136,10 @@ export class GuessEvalPicker {
   open(
     maskId: string,
     anchorRect: PixelRect | null,
-    options?: { anchorPoint?: { x: number; y: number } | null },
+    options?: {
+      anchorPoint?: { x: number; y: number } | null;
+      contentRect?: PixelRect | null;
+    },
   ): void {
     const activeBefore = getDeepActiveElement(document);
     if (
@@ -159,10 +153,11 @@ export class GuessEvalPicker {
     this.activeMaskId = maskId;
     this.pickerEl.hidden = false;
     const pt = options?.anchorPoint ?? null;
-    if (pt && this.positionNearCursor(pt)) {
-      // Anchored cleanly near cursor inside player bounds.
+    const contentRect = options?.contentRect ?? null;
+    if (pt && this.positionNearCursor(pt, contentRect)) {
+      // Anchored cleanly near cursor inside content bounds.
     } else {
-      this.positionBeside(anchorRect);
+      this.positionBeside(anchorRect, contentRect);
     }
 
     window.addEventListener("keydown", this.handleKeyDown, { capture: true });
@@ -184,9 +179,9 @@ export class GuessEvalPicker {
   }
 
   /**
-   * Flash a tucked inset grade ring (1 px inset on ultra-thin < 10 px bars so it never spills
-   * over rank digits) and a tiny non-color grade pill badge (`✓` / `~` / `×` + actual symbol)
-   * positioned cleanly beside the bar. Skipped for "neutral".
+   * Flash a bold 3px graded outline + subtle glow directly on the revealed eval bar
+   * (2px on ultra-thin < 10px bars) with zero floating badge obstruction over the board.
+   * Skipped for "neutral".
    */
   flashGradeOutline(
     rect: PixelRect | null,
@@ -207,30 +202,14 @@ export class GuessEvalPicker {
     this.gradeRingEl.className = isThin
       ? `kb-grade-ring kb-grade-ring--thin kb-grade-ring--${tone} kb-grade-ring--visible`
       : `kb-grade-ring kb-grade-ring--${tone} kb-grade-ring--visible`;
-
-    const glyph = TONE_GLYPHS[tone];
-    this.gradeBadgeEl.textContent = "";
-    const toneSpan = document.createElement("span");
-    toneSpan.setAttribute("aria-hidden", "true");
-    toneSpan.textContent = glyph;
-    this.gradeBadgeEl.appendChild(toneSpan);
-    if (actualBucket) {
-      const bucketSpan = document.createElement("span");
-      bucketSpan.setAttribute("aria-hidden", "true");
-      renderEvalSymbol(bucketSpan, actualBucket);
-      this.gradeBadgeEl.appendChild(bucketSpan);
-    }
-    this.gradeBadgeEl.setAttribute(
+    this.gradeRingEl.setAttribute(
       "aria-label",
       actualBucket ? `${TONE_ARIA_LABELS[tone]}: ${actualBucket}` : TONE_ARIA_LABELS[tone],
     );
-    this.positionGradeBadgeBeside(rect);
-    this.gradeBadgeEl.className = `kb-grade-badge kb-grade-badge--${tone} kb-grade-badge--visible`;
 
     this.ringTimer = window.setTimeout(() => {
       this.ringTimer = null;
       this.gradeRingEl.classList.remove("kb-grade-ring--visible");
-      this.gradeBadgeEl.classList.remove("kb-grade-badge--visible");
     }, Math.min(durationMs, 1500));
   }
 
@@ -240,8 +219,7 @@ export class GuessEvalPicker {
       this.ringTimer = null;
     }
     this.gradeRingEl.className = "kb-grade-ring";
-    this.gradeBadgeEl.className = "kb-grade-badge";
-    this.gradeBadgeEl.textContent = "";
+    this.gradeRingEl.removeAttribute?.("aria-label");
   }
 
   dispose(): void {
@@ -249,7 +227,6 @@ export class GuessEvalPicker {
     this.clearGradeOutline();
     this.pickerEl.remove();
     this.gradeRingEl.remove();
-    this.gradeBadgeEl.remove();
   }
 
   private restorePriorFocus(): void {
@@ -275,54 +252,52 @@ export class GuessEvalPicker {
     this.callbacks.onPick(maskId, symbol);
   }
 
-  private positionGradeBadgeBeside(anchor: PixelRect): void {
+  private resolveClampBounds(contentRect: PixelRect | null): PixelRect {
+    if (
+      contentRect &&
+      Number.isFinite(contentRect.x) &&
+      Number.isFinite(contentRect.y) &&
+      Number.isFinite(contentRect.width) &&
+      Number.isFinite(contentRect.height) &&
+      contentRect.width > 0 &&
+      contentRect.height > 0
+    ) {
+      return contentRect;
+    }
     const hostRect = this.container.getBoundingClientRect();
-    const hostW = hostRect.width || 640;
-    const hostH = hostRect.height || 360;
-    const badgeW = this.gradeBadgeEl.offsetWidth || 44;
-    const badgeH = this.gradeBadgeEl.offsetHeight || 20;
-    const gap = 6;
-    const margin = 8;
-    const bottomClearance = Math.min(68, Math.max(margin, hostH - badgeH - margin));
-
-    const rightSpace = hostW - (anchor.x + anchor.width + gap);
-    let left =
-      rightSpace >= badgeW + margin
-        ? anchor.x + anchor.width + gap
-        : anchor.x - badgeW - gap;
-    left = Math.max(margin, Math.min(hostW - badgeW - margin, left));
-
-    const maxTop = Math.max(margin, hostH - badgeH - bottomClearance);
-    let top = anchor.y + Math.min(12, Math.max(0, (anchor.height - badgeH) / 2));
-    top = Math.max(margin, Math.min(maxTop, top));
-
-    this.gradeBadgeEl.style.left = `${Math.round(left)}px`;
-    this.gradeBadgeEl.style.top = `${Math.round(top)}px`;
+    return {
+      x: 0,
+      y: 0,
+      width: hostRect.width || 640,
+      height: hostRect.height || 360,
+    };
   }
 
-  private positionNearCursor(point: { x: number; y: number }): boolean {
-    const hostRect = this.container.getBoundingClientRect();
-    const hostW = hostRect.width || 640;
-    const hostH = hostRect.height || 360;
+  private positionNearCursor(point: { x: number; y: number }, contentRect: PixelRect | null): boolean {
+    const bounds = this.resolveClampBounds(contentRect);
     if (
       !Number.isFinite(point.x) ||
       !Number.isFinite(point.y) ||
-      point.x < 0 ||
-      point.y < 0 ||
-      point.x > hostW ||
-      point.y > hostH
+      point.x < bounds.x ||
+      point.y < bounds.y ||
+      point.x > bounds.x + bounds.width ||
+      point.y > bounds.y + bounds.height
     ) {
       return false;
     }
 
-    const pickerW = this.pickerEl.offsetWidth || 208;
-    const pickerH = this.pickerEl.offsetHeight || 84;
+    const pickerW = this.pickerEl.offsetWidth || 248;
+    const pickerH = this.pickerEl.offsetHeight || 90;
     const margin = 10;
-    const bottomClearance = Math.min(68, Math.max(margin, hostH - pickerH - margin));
+    const effMarginX = Math.min(margin, Math.max(0, (bounds.width - pickerW) / 2));
+    const effMarginY = Math.min(margin, Math.max(0, (bounds.height - pickerH) / 2));
+    const bottomClearance = Math.min(68, Math.max(effMarginY, bounds.height - pickerH - effMarginY));
     const offset = 14;
 
-    const maxLeft = Math.max(margin, hostW - pickerW - margin);
-    const maxTop = Math.max(margin, hostH - pickerH - bottomClearance);
+    const minLeft = bounds.x + effMarginX;
+    const maxLeft = Math.max(minLeft, bounds.x + bounds.width - pickerW - effMarginX);
+    const minTop = bounds.y + effMarginY;
+    const maxTop = Math.max(minTop, bounds.y + bounds.height - pickerH - bottomClearance);
 
     // Offset slightly right/below the cursor so it does not sit directly under the pointer;
     // flip left or above when approaching the player edges or bottom controls.
@@ -330,45 +305,50 @@ export class GuessEvalPicker {
     if (left > maxLeft) {
       left = point.x - pickerW - offset;
     }
-    left = Math.max(margin, Math.min(maxLeft, left));
+    left = Math.max(minLeft, Math.min(maxLeft, left));
 
     let top = point.y + offset;
     if (top > maxTop) {
       top = point.y - pickerH - offset;
     }
-    top = Math.max(margin, Math.min(maxTop, top));
+    top = Math.max(minTop, Math.min(maxTop, top));
 
     this.pickerEl.style.left = `${Math.round(left)}px`;
     this.pickerEl.style.top = `${Math.round(top)}px`;
     return true;
   }
 
-  private positionBeside(anchor: PixelRect | null): void {
-    const hostRect = this.container.getBoundingClientRect();
-    const hostW = hostRect.width || 640;
-    const hostH = hostRect.height || 360;
-    const pickerW = this.pickerEl.offsetWidth || 208;
-    const pickerH = this.pickerEl.offsetHeight || 84;
+  private positionBeside(anchor: PixelRect | null, contentRect: PixelRect | null): void {
+    const bounds = this.resolveClampBounds(contentRect);
+    const pickerW = this.pickerEl.offsetWidth || 248;
+    const pickerH = this.pickerEl.offsetHeight || 90;
     const margin = 10;
-    const bottomClearance = Math.min(68, Math.max(margin, hostH - pickerH - margin));
-    const maxTop = Math.max(margin, hostH - pickerH - bottomClearance);
+    const effMarginX = Math.min(margin, Math.max(0, (bounds.width - pickerW) / 2));
+    const effMarginY = Math.min(margin, Math.max(0, (bounds.height - pickerH) / 2));
+    const bottomClearance = Math.min(68, Math.max(effMarginY, bounds.height - pickerH - effMarginY));
+    const minLeft = bounds.x + effMarginX;
+    const maxLeft = Math.max(minLeft, bounds.x + bounds.width - pickerW - effMarginX);
+    const minTop = bounds.y + effMarginY;
+    const maxTop = Math.max(minTop, bounds.y + bounds.height - pickerH - bottomClearance);
 
     if (!anchor) {
-      this.pickerEl.style.left = `${Math.round(Math.max(margin, (hostW - pickerW) / 2))}px`;
-      this.pickerEl.style.top = `${Math.round(Math.max(margin, Math.min(maxTop, (hostH - pickerH) / 2)))}px`;
+      const centeredLeft = bounds.x + (bounds.width - pickerW) / 2;
+      const centeredTop = bounds.y + (bounds.height - pickerH) / 2;
+      this.pickerEl.style.left = `${Math.round(Math.max(minLeft, Math.min(maxLeft, centeredLeft)))}px`;
+      this.pickerEl.style.top = `${Math.round(Math.max(minTop, Math.min(maxTop, centeredTop)))}px`;
       return;
     }
 
     // Prefer placing right of the eval bar; fall back to left if insufficient space.
-    const rightSpace = hostW - (anchor.x + anchor.width + margin);
+    const rightSpace = bounds.x + bounds.width - (anchor.x + anchor.width + margin);
     let left =
-      rightSpace >= pickerW + margin
+      rightSpace >= pickerW + effMarginX
         ? anchor.x + anchor.width + margin
         : anchor.x - pickerW - margin;
-    left = Math.max(margin, Math.min(hostW - pickerW - margin, left));
+    left = Math.max(minLeft, Math.min(maxLeft, left));
 
     let top = anchor.y + (anchor.height - pickerH) / 2;
-    top = Math.max(margin, Math.min(maxTop, top));
+    top = Math.max(minTop, Math.min(maxTop, top));
 
     this.pickerEl.style.left = `${Math.round(left)}px`;
     this.pickerEl.style.top = `${Math.round(top)}px`;

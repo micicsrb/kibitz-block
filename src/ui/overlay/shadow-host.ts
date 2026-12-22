@@ -91,17 +91,27 @@ const OVERLAY_STYLES = `
   inset: 0;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 180ms ease;
+  transition: opacity 90ms ease-out;
 }
 
 .kb-focus-layer--visible {
   opacity: 1;
+  transition: opacity 120ms ease-out;
 }
 
 @starting-style {
   .kb-focus-layer--visible {
     opacity: 0;
   }
+}
+
+.kb-focus-eval-underlay {
+  position: absolute;
+  pointer-events: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: #0e1117;
 }
 
 .kb-focus-panel {
@@ -112,10 +122,22 @@ const OVERLAY_STYLES = `
   border: 0;
 }
 
-.kb-focus-panel--frosted {
+.kb-focus-frosted-backdrop {
+  position: absolute;
+  pointer-events: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
   background: rgba(14, 17, 23, 0.90);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
+  transform: translateZ(0);
+  mask-image: linear-gradient(#fff, #fff), linear-gradient(#fff, #fff);
+  mask-repeat: no-repeat;
+  mask-composite: exclude;
+  -webkit-mask-image: linear-gradient(#fff, #fff), linear-gradient(#fff, #fff);
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-composite: xor;
 }
 
 .kb-focus-frame {
@@ -184,15 +206,10 @@ const OVERLAY_STYLES = `
   visibility: hidden;
 }
 
-.kb-mask--focus-frosted-eval {
-  background: #0e1117 !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-  pointer-events: auto;
-}
-
-.kb-mask--focus-frosted-eval .kb-mask-canvas {
-  visibility: hidden;
+.kb-mask--focus-hidden-eval {
+  pointer-events: none !important;
+  cursor: default !important;
+  outline-color: transparent !important;
 }
 
 .kb-mask[data-closing] {
@@ -235,11 +252,12 @@ const OVERLAY_STYLES = `
   appearance: none;
   position: absolute;
   display: inline-flex;
+  flex-direction: row-reverse;
   align-items: center;
   justify-content: center;
   height: 28px;
   min-width: 28px;
-  padding: 0 9px;
+  padding: 0 8px 0 10px;
   border-radius: var(--kb-radius-pill);
   gap: 5px;
   font: inherit;
@@ -299,19 +317,19 @@ const OVERLAY_STYLES = `
   outline-offset: 2px;
 }
 
-/* Guess-the-Eval 5-Step Picker, Graded Inset Border Flash & Non-Color Pill Badge */
+/* Guess-the-Eval 5-Step Picker & Bold 3px Graded Ring Flash */
 .kb-grade-ring {
-  --kb-grade-inset: 2px;
+  --kb-grade-width: 3px;
   position: absolute;
   pointer-events: none;
   box-sizing: border-box;
-  border-radius: 0;
+  border-radius: 1px;
   opacity: 0;
   transition: opacity 180ms ease;
 }
 
 .kb-grade-ring--thin {
-  --kb-grade-inset: 1px;
+  --kb-grade-width: 2px;
 }
 
 .kb-grade-ring--visible {
@@ -319,54 +337,21 @@ const OVERLAY_STYLES = `
 }
 
 .kb-grade-ring--green {
-  box-shadow: inset 0 0 0 var(--kb-grade-inset) #22c55e;
+  box-shadow:
+    inset 0 0 0 var(--kb-grade-width) #22c55e,
+    0 0 8px rgba(34, 197, 94, 0.55);
 }
 
 .kb-grade-ring--amber {
-  box-shadow: inset 0 0 0 var(--kb-grade-inset) #f59e0b;
+  box-shadow:
+    inset 0 0 0 var(--kb-grade-width) #f59e0b,
+    0 0 8px rgba(245, 158, 11, 0.55);
 }
 
 .kb-grade-ring--red {
-  box-shadow: inset 0 0 0 var(--kb-grade-inset) #dc5b5b;
-}
-
-.kb-grade-badge {
-  position: absolute;
-  pointer-events: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: var(--kb-radius-pill);
-  background: var(--kb-hud-bg);
-  border: 1px solid var(--kb-hud-border);
-  color: var(--kb-text);
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 1.25;
-  white-space: nowrap;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.48);
-  opacity: 0;
-  transition: opacity 180ms ease;
-}
-
-.kb-grade-badge--visible {
-  opacity: 1;
-}
-
-.kb-grade-badge--green {
-  border-color: rgba(34, 197, 94, 0.72);
-  color: var(--kb-ok-text);
-}
-
-.kb-grade-badge--amber {
-  border-color: rgba(245, 158, 11, 0.72);
-  color: var(--kb-warn-text);
-}
-
-.kb-grade-badge--red {
-  border-color: rgba(220, 91, 91, 0.78);
-  color: var(--kb-danger-text);
+  box-shadow:
+    inset 0 0 0 var(--kb-grade-width) #ef4444,
+    0 0 8px rgba(239, 68, 68, 0.55);
 }
 
 .kb-guess-picker {
@@ -385,7 +370,8 @@ const OVERLAY_STYLES = `
   box-shadow: var(--kb-hud-shadow);
   pointer-events: auto;
   user-select: none;
-  min-width: 208px;
+  width: 248px;
+  max-width: calc(100% - 16px);
 }
 
 .kb-guess-picker[hidden] {
@@ -438,10 +424,10 @@ const OVERLAY_STYLES = `
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
-  min-width: 34px;
-  min-height: 36px;
-  padding: 4px 3px;
+  gap: 3px;
+  min-width: 0;
+  min-height: 42px;
+  padding: 4px 2px;
   border-radius: 6px;
   border: 1px solid var(--kb-border);
   background: var(--kb-surface-elevated);
@@ -458,7 +444,7 @@ const OVERLAY_STYLES = `
 }
 
 .kb-guess-sym {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 700;
   line-height: 1.1;
 }
@@ -470,13 +456,16 @@ const OVERLAY_STYLES = `
 }
 
 .kb-guess-key {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 10px;
   color: var(--kb-text-secondary);
+  opacity: 0.8;
   line-height: 1;
 }
 
 .kb-guess-btn:hover .kb-guess-key {
   color: #dbeafe;
+  opacity: 1;
 }
 
 /* Selection Mode Overlay */
@@ -493,18 +482,42 @@ const OVERLAY_STYLES = `
   display: none;
 }
 
+.kb-selection--board-hover {
+  cursor: pointer;
+}
+
+.kb-board-candidates {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.kb-board-candidates[hidden] {
+  display: none;
+}
+
+.kb-board-candidate {
+  position: absolute;
+  pointer-events: none;
+  box-sizing: border-box;
+  border: 2px dashed rgba(238, 242, 247, 0.48);
+  background: rgba(96, 165, 250, 0.06);
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.55);
+  transition: border-color 110ms ease, background-color 110ms ease, box-shadow 110ms ease;
+}
+
+.kb-board-candidate--hovered {
+  border: 2px solid #60a5fa;
+  background: rgba(96, 165, 250, 0.18);
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.72), 0 0 12px rgba(96, 165, 250, 0.32);
+}
+
 .kb-preview-box {
   position: absolute;
   pointer-events: none;
   border-radius: 2px;
   display: none;
-}
-
-.kb-preview-box--snap {
-  display: block;
-  border: 2px solid #60a5fa;
-  background: rgba(96, 165, 250, 0.22);
-  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.7);
 }
 
 .kb-preview-box--drag {
@@ -623,11 +636,14 @@ const OVERLAY_STYLES = `
   background: transparent;
   color: var(--kb-text-secondary);
   font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1;
+  line-height: 0;
   cursor: pointer;
   transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.kb-hud-collapse svg {
+  display: block;
+  flex-shrink: 0;
 }
 
 .kb-hud-collapse:hover {
@@ -681,7 +697,7 @@ const OVERLAY_STYLES = `
   background: #2c3547;
   color: #eef2f7;
   border: 1px solid rgba(148, 163, 184, 0.28);
-  font-weight: 600;
+  font-weight: 550;
 }
 
 .kb-hud-seg-btn:disabled {
@@ -885,6 +901,7 @@ const OVERLAY_STYLES = `
 @media (prefers-reduced-motion: reduce) {
   .kb-focus-layer,
   .kb-mask,
+  .kb-board-candidate,
   .kb-eye-pill,
   .kb-hud,
   .kb-hud-collapse,
@@ -892,7 +909,6 @@ const OVERLAY_STYLES = `
   .kb-hud-toggle-btn,
   .kb-toast,
   .kb-grade-ring,
-  .kb-grade-badge,
   .kb-guess-btn {
     transition: none;
   }
@@ -1008,8 +1024,9 @@ export class ShadowOverlayHost {
     s.pointerEvents = "none";
     s.overflow = "hidden";
     s.boxSizing = "border-box";
-    // Keep normal masks below YouTube bottom controls (~60) and above video (~10),
-    // raising above controls only during active Selection Mode or open Guess-the-Eval picker.
-    s.zIndex = elevated ? "100" : "20";
+    // Keep normal overlays above video (10) and YouTube hover gradients (.ytp-gradient-bottom: 24,
+    // .ytp-gradient-top: 25) while staying strictly below YouTube player controls (.ytp-chrome-top: 58,
+    // .ytp-chrome-bottom: 59). Raise above controls only during Selection Mode or Guess-the-Eval.
+    s.zIndex = elevated ? "100" : "26";
   }
 }
